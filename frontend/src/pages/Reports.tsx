@@ -1,477 +1,475 @@
 import { useState, useEffect } from "react";
-import { reportsApi, aiApi, tasksApi, approvalsApi } from "../api";
+import { reportsApi, tasksApi, approvalsApi } from "../api";
 import { 
-  DepartmentReportSummary, 
-  AIReportResponse,
-  TaskResponse,
-  ApprovalResponse
+  ReportResponse
 } from "../types";
 import {
   ResponsiveContainer,
   PieChart,
   Pie,
   Cell,
-  Tooltip,
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Legend
+  Tooltip
 } from "recharts";
 import { 
   FileText, 
-  Sparkles, 
-  Printer, 
   RefreshCw, 
-  Calendar, 
-  CheckSquare, 
-  Users, 
-  TrendingUp, 
-  AlertTriangle, 
+  ShieldCheck, 
+  Download, 
+  Clock, 
   CheckCircle2, 
-  Zap,
-  ArrowUpRight,
-  Layers,
-  Clock,
-  ShieldCheck
+  History,
+  Layers
 } from "lucide-react";
 
 export default function Reports() {
-  const [summary, setSummary] = useState<DepartmentReportSummary | null>(null);
-  const [aiReport, setAiReport] = useState<AIReportResponse | null>(null);
-  const [tasks, setTasks] = useState<TaskResponse[]>([]);
-  const [approvals, setApprovals] = useState<ApprovalResponse[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [reportLoading, setReportLoading] = useState(false);
-  const [dateRange, setDateRange] = useState("This Month");
-  const [error, setError] = useState("");
+  const [activeTab, setActiveTab] = useState<'LEDGER' | 'AUDIT_TRAIL' | 'METRICS'>('LEDGER');
+  
+  const [ledger, setLedger] = useState<ReportResponse[]>([]);
+  const [auditLogs, setAuditLogs] = useState<any[]>([]);
+  
+  const [refreshing, setRefreshing] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<string>("ALL");
+  const [searchQuery, setSearchQuery] = useState<string>("");
 
-  useEffect(() => {
-    const fetchData = async () => {
-      try {
-        const [sumData, tasksData, appData] = await Promise.all([
-          reportsApi.getSummary().catch(() => null),
-          tasksApi.getAll().catch(() => []),
-          approvalsApi.getAll().catch(() => [])
-        ]);
-
-        if (sumData) setSummary(sumData);
-        if (tasksData) setTasks(tasksData);
-        if (appData) setApprovals(appData);
-      } catch (err: any) {
-        setError(err.message || "Failed to load department analytics");
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchData();
-  }, []);
-
-  const handleGenerateReport = async () => {
-    setReportLoading(true);
+  const fetchData = async () => {
     try {
-      const data = await aiApi.generateReport();
-      setAiReport(data);
+      setRefreshing(true);
+      const [, , , ledgerData, auditData] = await Promise.all([
+        reportsApi.getSummary().catch(() => null),
+        tasksApi.getAll().catch(() => []),
+        approvalsApi.getAll().catch(() => []),
+        reportsApi.getLedger().catch(() => []),
+        reportsApi.getAuditTrail({ limit: 100 }).catch(() => [])
+      ]);
+
+      if (ledgerData) setLedger(ledgerData);
+      if (auditData) setAuditLogs(auditData);
     } catch (err: any) {
-      alert("Failed to generate AI report: " + err.message);
+      console.error("Failed to load reports data:", err);
     } finally {
-      setReportLoading(false);
+      setRefreshing(false);
     }
   };
 
-  // Derived metrics
-  const totalTasks = summary?.total_tasks || tasks.length || 36;
-  const completedTasks = summary?.completed_tasks || tasks.filter(t => (t.status || "").toUpperCase() === "COMPLETED" || (t.status || "").toUpperCase() === "DONE").length || 24;
-  const inProgressTasks = Math.max(0, totalTasks - completedTasks);
-  const pendingApprovalsCount = approvals.filter(a => (a.status || "").toUpperCase() === "PENDING").length || 5;
-  const activeFaculty = summary?.active_faculty || 14;
-  const aiEfficiency = summary?.ai_efficiency || "92%";
-  const completionRateStr = summary?.completion_rate || `${Math.round((completedTasks / totalTasks) * 100)}%`;
+  useEffect(() => {
+    fetchData();
+  }, []);
 
-  // Chart 1: Donut Chart Data
-  const taskStatusData = [
-    { name: "Completed", value: completedTasks, color: "#10B981" },
-    { name: "In Progress", value: inProgressTasks, color: "#6366F1" },
-    { name: "Pending Approvals", value: pendingApprovalsCount, color: "#F59E0B" }
+  // Filtered Ledger Entries
+  const filteredLedger = ledger.filter(report => {
+    if (statusFilter !== "ALL" && (report.status || "").toUpperCase() !== statusFilter) return false;
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase();
+      const matchTitle = (report.title || "").toLowerCase().includes(q);
+      const matchFaculty = (report.faculty_name || "").toLowerCase().includes(q);
+      const matchDesc = (report.description || "").toLowerCase().includes(q);
+      return matchTitle || matchFaculty || matchDesc;
+    }
+    return true;
+  });
+
+  // Filtered Audit Logs
+  const filteredAudit = auditLogs.filter(log => {
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase();
+      const matchItem = (log.item_id || "").toLowerCase().includes(q);
+      const matchActor = (log.actor_name || "").toLowerCase().includes(q);
+      const matchAction = (log.action || "").toLowerCase().includes(q);
+      return matchItem || matchActor || matchAction;
+    }
+    return true;
+  });
+
+  // KPI Metrics
+  const totalReports = ledger.length;
+  const approvedReports = ledger.filter(r => (r.status || "").toUpperCase() === "APPROVED" || (r.status || "").toUpperCase() === "PARTIALLY_APPROVED").length;
+  const pendingReports = ledger.filter(r => (r.status || "").toUpperCase() === "SUBMITTED" || (r.status || "").toUpperCase() === "PENDING").length;
+  const rejectedReports = ledger.filter(r => (r.status || "").toUpperCase() === "REJECTED" || (r.status || "").toUpperCase() === "REVISION_REQUIRED").length;
+
+  const chartData = [
+    { name: "Approved", value: approvedReports, color: "#10B981" },
+    { name: "Pending", value: pendingReports, color: "#F59E0B" },
+    { name: "Rejected / Revision", value: rejectedReports, color: "#EF4444" }
   ];
 
-  // Chart 2: Category & Priority Data
-  const priorityCategoryData = [
-    { category: "Event Proposals", approved: 8, pending: 3 },
-    { category: "Leave Requests", approved: 12, pending: 2 },
-    { category: "Budget Requisitions", approved: 5, pending: 3 },
-    { category: "Lab Maintenance", approved: 6, pending: 1 }
-  ];
-
-  if (loading) {
-    return (
-      <div className="p-8 bg-[#F8FAFC] min-h-screen flex items-center justify-center">
-        <div className="flex items-center gap-3 text-indigo-600 font-semibold text-sm">
-          <RefreshCw className="w-5 h-5 animate-spin" />
-          <span>Loading Department Analytics & Reports...</span>
-        </div>
-      </div>
-    );
-  }
+  const handleExportCSV = () => {
+    if (filteredLedger.length === 0) return alert("No ledger entries to export.");
+    const headers = ["ID", "Title", "Faculty / Student", "Department", "Claimed Progress", "Verified Progress", "Status", "Reviewed By", "Submission Date"];
+    const rows = filteredLedger.map(r => [
+      r.id,
+      `"${r.title.replace(/"/g, '""')}"`,
+      `"${r.faculty_name}"`,
+      r.department_id || "",
+      r.reported_progress || "",
+      r.accepted_progress || "",
+      r.status,
+      r.reviewed_by || "Unassigned",
+      new Date(r.created_at).toLocaleDateString()
+    ]);
+    const csvContent = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows.map(e => e.join(","))].join("\n");
+    const encodedUri = encodeURI(csvContent);
+    const link = document.createElement("a");
+    link.setAttribute("href", encodedUri);
+    link.setAttribute("download", `HieraSync_Academic_Ledger_${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
 
   return (
-    <div className="p-6 max-w-7xl mx-auto space-y-6 font-sans bg-[#F8FAFC] min-h-screen text-slate-800">
-      
-      {/* Print Styles */}
-      <style>{`
-        @media print {
-          body { background: white !important; font-size: 14px !important; color: black !important; }
-          .no-print { display: none !important; }
-          aside, nav, header { display: none !important; }
-        }
-      `}</style>
-
-      {/* TOP HEADER & ACTION TOOLBAR */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-2 border-b border-slate-200/80 no-print">
+    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 p-6 sm:p-8 space-y-6 font-sans">
+      {/* 1. HEADER & TOP TOOLBAR */}
+      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 pb-6 border-b border-slate-200">
         <div>
-          <div className="flex items-center gap-2 text-indigo-600 font-semibold text-xs uppercase tracking-wider">
-            <FileText className="w-4 h-4" /> SBJIT Nagpur • CSE (AIML) Department
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-700 text-xs font-bold uppercase tracking-wider mb-2">
+            <ShieldCheck className="w-3.5 h-3.5" /> Immutable Academic Governance
           </div>
-          <h1 className="text-2xl md:text-3xl font-bold text-slate-900 mt-1">
-            Department Performance & AI Analytics
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
+            Verified Academic Work Ledger & Audit Trail
           </h1>
-          <p className="text-sm text-slate-500 mt-0.5">
-            Executive workflow diagnostics, automated approval insights & institutional metrics
+          <p className="text-sm text-slate-500 mt-1">
+            Institutional ledger of submitted work evidence and verified progress. Reported progress remains separated from verified progress.
           </p>
         </div>
 
-        {/* Action Toolbar */}
-        <div className="flex flex-wrap items-center gap-3">
-          {/* Date Range Selector */}
-          <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-xl px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs">
-            <Calendar className="w-4 h-4 text-slate-400" />
-            <select 
-              value={dateRange}
-              onChange={(e) => setDateRange(e.target.value)}
-              className="bg-transparent outline-none cursor-pointer text-xs font-semibold text-slate-800"
-            >
-              <option value="This Week">This Week</option>
-              <option value="This Month">This Month</option>
-              <option value="Current Semester">Current Semester</option>
-            </select>
-          </div>
-
-          {/* Generate AI Report Button */}
+        <div className="flex items-center gap-3">
           <button
-            onClick={handleGenerateReport}
-            disabled={reportLoading}
-            className="flex items-center gap-2 bg-[#4338CA] hover:bg-[#3730A3] active:bg-[#312E81] text-white px-4 py-2.5 rounded-xl text-xs font-semibold shadow-md shadow-indigo-500/20 transition cursor-pointer disabled:opacity-50"
+            onClick={fetchData}
+            disabled={refreshing}
+            className="px-3.5 py-2 bg-white border border-slate-300 hover:border-slate-400 text-slate-700 text-xs font-semibold rounded-lg shadow-xs flex items-center gap-1.5 transition"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${reportLoading ? "animate-spin" : ""}`} />
-            <span>{reportLoading ? "Analyzing Data..." : "Generate Live AI Report"}</span>
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
+            <span>Refresh</span>
           </button>
-
-          {/* Print / Export Button */}
           <button
-            onClick={() => window.print()}
-            className="flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-white px-4 py-2.5 rounded-xl text-xs font-semibold shadow-md transition cursor-pointer"
+            onClick={handleExportCSV}
+            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg shadow-sm flex items-center gap-2 transition"
           >
-            <Printer className="w-3.5 h-3.5" />
-            <span>Export as PDF / Print</span>
+            <Download className="w-3.5 h-3.5" />
+            <span>Export CSV</span>
           </button>
         </div>
       </div>
 
-      {error && (
-        <div className="bg-rose-50 text-rose-700 p-4 rounded-2xl border border-rose-200 text-xs font-medium">
-          ⚠️ {error}
+      {/* 2. KPI SUMMARY METRICS */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-xs flex items-center justify-between">
+          <div>
+            <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Total Ledger Reports</span>
+            <div className="text-2xl font-black text-slate-900 mt-1">{totalReports}</div>
+            <span className="text-[11px] text-slate-400">Institutional Submissions</span>
+          </div>
+          <div className="w-11 h-11 rounded-xl bg-indigo-50 flex items-center justify-center text-indigo-600">
+            <FileText className="w-5 h-5" />
+          </div>
+        </div>
+
+        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-xs flex items-center justify-between">
+          <div>
+            <span className="text-xs font-bold text-emerald-700 uppercase tracking-wider">Verified & Approved</span>
+            <div className="text-2xl font-black text-emerald-600 mt-1">{approvedReports}</div>
+            <span className="text-[11px] text-slate-400">Official Progress Set</span>
+          </div>
+          <div className="w-11 h-11 rounded-xl bg-emerald-50 flex items-center justify-center text-emerald-600">
+            <CheckCircle2 className="w-5 h-5" />
+          </div>
+        </div>
+
+        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-xs flex items-center justify-between">
+          <div>
+            <span className="text-xs font-bold text-amber-700 uppercase tracking-wider">Awaiting HOD Review</span>
+            <div className="text-2xl font-black text-amber-600 mt-1">{pendingReports}</div>
+            <span className="text-[11px] text-slate-400">Action Required</span>
+          </div>
+          <div className="w-11 h-11 rounded-xl bg-amber-50 flex items-center justify-center text-amber-600">
+            <Clock className="w-5 h-5" />
+          </div>
+        </div>
+
+        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-xs flex items-center justify-between">
+          <div>
+            <span className="text-xs font-bold text-rose-700 uppercase tracking-wider">Audit Trail Records</span>
+            <div className="text-2xl font-black text-slate-900 mt-1">{auditLogs.length}</div>
+            <span className="text-[11px] text-slate-400">Immutable State Changes</span>
+          </div>
+          <div className="w-11 h-11 rounded-xl bg-purple-50 flex items-center justify-center text-purple-600">
+            <History className="w-5 h-5" />
+          </div>
+        </div>
+      </div>
+
+      {/* 3. TAB SELECTOR */}
+      <div className="flex border-b border-slate-200 gap-6 text-sm font-semibold">
+        <button
+          onClick={() => setActiveTab('LEDGER')}
+          className={`pb-3 border-b-2 flex items-center gap-2 transition ${
+            activeTab === 'LEDGER'
+              ? 'border-indigo-600 text-indigo-600'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <FileText className="w-4 h-4" />
+          <span>Academic Work Ledger ({filteredLedger.length})</span>
+        </button>
+        <button
+          onClick={() => setActiveTab('AUDIT_TRAIL')}
+          className={`pb-3 border-b-2 flex items-center gap-2 transition ${
+            activeTab === 'AUDIT_TRAIL'
+              ? 'border-indigo-600 text-indigo-600'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <History className="w-4 h-4" />
+          <span>Workflow Change Audit Trail ({filteredAudit.length})</span>
+        </button>
+        <button
+          onClick={() => setActiveTab('METRICS')}
+          className={`pb-3 border-b-2 flex items-center gap-2 transition ${
+            activeTab === 'METRICS'
+              ? 'border-indigo-600 text-indigo-600'
+              : 'border-transparent text-slate-500 hover:text-slate-800'
+          }`}
+        >
+          <Layers className="w-4 h-4" />
+          <span>Verification Distribution & Analytics</span>
+        </button>
+      </div>
+
+      {/* 4. TAB A: ACADEMIC WORK LEDGER TABLE */}
+      {activeTab === 'LEDGER' && (
+        <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden space-y-4 p-5">
+          {/* Filter Bar */}
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
+            <div className="w-full sm:w-72">
+              <input
+                type="text"
+                placeholder="Search ledger by title, author..."
+                value={searchQuery}
+                onChange={e => setSearchQuery(e.target.value)}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs focus:ring-2 focus:ring-indigo-500 outline-none"
+              />
+            </div>
+            <div className="flex items-center gap-2 w-full sm:w-auto">
+              <span className="text-xs font-semibold text-slate-500">Status:</span>
+              <select
+                value={statusFilter}
+                onChange={e => setStatusFilter(e.target.value)}
+                className="border border-slate-300 rounded-lg px-3 py-1.5 text-xs bg-white text-slate-700 font-medium outline-none"
+              >
+                <option value="ALL">All Statuses</option>
+                <option value="SUBMITTED">Pending Review</option>
+                <option value="APPROVED">Approved</option>
+                <option value="PARTIALLY_APPROVED">Partially Approved</option>
+                <option value="REVISION_REQUIRED">Revision Required</option>
+                <option value="REJECTED">Rejected</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Table */}
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="bg-slate-50 text-slate-600 font-bold uppercase tracking-wider border-y border-slate-200">
+                  <th className="py-3 px-4">Report Details</th>
+                  <th className="py-3 px-4">Submitted By</th>
+                  <th className="py-3 px-4">Claimed Progress</th>
+                  <th className="py-3 px-4">Verified Progress</th>
+                  <th className="py-3 px-4">Review Decision</th>
+                  <th className="py-3 px-4">Date</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredLedger.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-8 text-center text-slate-400 italic">
+                      No matching records found in academic ledger.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredLedger.map(entry => (
+                    <tr key={entry.id} className="hover:bg-slate-50/70 transition">
+                      <td className="py-3.5 px-4 font-semibold text-slate-800">
+                        <div className="font-bold text-slate-900 text-sm">{entry.title}</div>
+                        <div className="text-slate-500 text-[11px] line-clamp-1 mt-0.5">{entry.description}</div>
+                        {entry.review_notes && (
+                          <div className="text-[11px] text-amber-800 mt-1 bg-amber-50 px-2 py-0.5 rounded border border-amber-200 inline-block">
+                            Reviewer: {entry.review_notes}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-4 text-slate-700 font-medium">
+                        {entry.faculty_name}
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <span className="font-bold text-indigo-700 bg-indigo-50 px-2.5 py-1 rounded border border-indigo-100">
+                          {entry.reported_progress || "N/A"}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-4">
+                        {entry.accepted_progress ? (
+                          <span className="font-bold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded border border-emerald-200 flex items-center gap-1 w-fit">
+                            <ShieldCheck className="w-3.5 h-3.5" /> {entry.accepted_progress}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400 italic">Pending review</span>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <span className={`px-2.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider border ${
+                          entry.status === 'APPROVED' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
+                          entry.status === 'PARTIALLY_APPROVED' ? 'bg-blue-50 text-blue-700 border-blue-200' :
+                          entry.status === 'REJECTED' || entry.status === 'REVISION_REQUIRED' ? 'bg-rose-50 text-rose-700 border-rose-200' :
+                          'bg-amber-50 text-amber-700 border-amber-200'
+                        }`}>
+                          {entry.status === 'SUBMITTED' ? 'PENDING REVIEW' : entry.status.replace('_', ' ')}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-4 text-slate-500 font-medium whitespace-nowrap">
+                        {new Date(entry.created_at).toLocaleDateString()}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
-      {/* METRIC HEADER GRID (GLASSMORPHISM CARDS) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-        
-        {/* Card 1: Total Tasks */}
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs hover:shadow-md transition relative overflow-hidden group">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Total Tasks</span>
-            <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
-              <CheckSquare className="w-5 h-5" />
-            </div>
-          </div>
-          <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-3xl font-extrabold text-slate-900">{totalTasks}</span>
-            <span className="text-xs font-medium text-slate-500">activities logged</span>
-          </div>
-          <div className="mt-2 text-xs text-indigo-600 font-medium flex items-center gap-1">
-            <ArrowUpRight className="w-3.5 h-3.5" /> Live Firestore Sync
-          </div>
-        </div>
-
-        {/* Card 2: Completion Rate */}
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs hover:shadow-md transition relative overflow-hidden group">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Completion Rate</span>
-            <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
-              <TrendingUp className="w-5 h-5" />
-            </div>
-          </div>
-          <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-3xl font-extrabold text-slate-900">{completionRateStr}</span>
-            <span className="text-xs font-semibold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-md">
-              {completedTasks} / {totalTasks}
-            </span>
-          </div>
-          <div className="mt-3 w-full bg-slate-100 h-2 rounded-full overflow-hidden">
-            <div 
-              className="bg-emerald-500 h-full rounded-full transition-all duration-500" 
-              style={{ width: completionRateStr }}
-            />
-          </div>
-        </div>
-
-        {/* Card 3: Active Faculty */}
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs hover:shadow-md transition relative overflow-hidden group">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Active Faculty</span>
-            <div className="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
-              <Users className="w-5 h-5" />
-            </div>
-          </div>
-          <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-3xl font-extrabold text-slate-900">{activeFaculty}</span>
-            <span className="text-xs font-medium text-slate-500">members active</span>
-          </div>
-          <div className="mt-2 text-xs text-blue-600 font-medium">
-            AIML Department • SBJIT
-          </div>
-        </div>
-
-        {/* Card 4: AI Efficiency Index */}
-        <div className="bg-gradient-to-br from-indigo-900 via-purple-900 to-slate-900 text-white rounded-2xl p-5 shadow-md relative overflow-hidden">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-indigo-200 uppercase tracking-wider">AI Efficiency Index</span>
-            <div className="w-9 h-9 rounded-xl bg-white/10 backdrop-blur-md text-amber-300 flex items-center justify-center border border-white/20">
-              <Sparkles className="w-5 h-5" />
-            </div>
-          </div>
-          <div className="mt-3 flex items-baseline gap-2">
-            <span className="text-3xl font-extrabold text-white">{aiEfficiency}</span>
-            <span className="text-xs font-semibold text-emerald-300 bg-emerald-500/20 px-2 py-0.5 rounded-md border border-emerald-400/30">
-              Optimal
-            </span>
-          </div>
-          <div className="mt-2 text-xs text-indigo-200 flex items-center gap-1 font-medium">
-            <Zap className="w-3.5 h-3.5 text-amber-300" /> Automated Workflow Tuning
-          </div>
-        </div>
-
-      </div>
-
-      {/* INTERACTIVE VISUAL CHARTS SECTION (RECHARTS) */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        
-        {/* CHART 1: DONUT CHART FOR TASK STATUS */}
-        <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+      {/* 5. TAB B: AUDIT TRAIL LOGS */}
+      {activeTab === 'AUDIT_TRAIL' && (
+        <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-5 space-y-4">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
             <div>
-              <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                <Layers className="w-4 h-4 text-indigo-600" /> Task Execution Breakdown
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">Distribution across completed, in progress, and pending stages</p>
-            </div>
-            <span className="text-xs font-semibold text-slate-600 bg-slate-100 px-2.5 py-1 rounded-lg">
-              {totalTasks} Total
-            </span>
-          </div>
-
-          <div className="h-64 relative flex items-center justify-center">
-            <ResponsiveContainer width="100%" height="100%">
-              <PieChart>
-                <Pie
-                  data={taskStatusData}
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={65}
-                  outerRadius={95}
-                  paddingAngle={5}
-                  dataKey="value"
-                >
-                  {taskStatusData.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={entry.color} />
-                  ))}
-                </Pie>
-                <Tooltip 
-                  contentStyle={{ backgroundColor: "#1E293B", borderRadius: "12px", border: "none", color: "#fff", fontSize: "12px" }}
-                  itemStyle={{ color: "#fff" }}
-                />
-                <Legend verticalAlign="bottom" height={36} iconType="circle" wrapperStyle={{ fontSize: "12px" }} />
-              </PieChart>
-            </ResponsiveContainer>
-
-            {/* Center Donut Annotation */}
-            <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none pb-8">
-              <span className="text-2xl font-black text-slate-900">{completionRateStr}</span>
-              <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">Completed</span>
-            </div>
-          </div>
-        </div>
-
-        {/* CHART 2: BAR CHART FOR REQUISITIONS & APPROVAL CATEGORIES */}
-        <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-            <div>
-              <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                <Clock className="w-4 h-4 text-purple-600" /> Department Requisitions & Approvals
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">Category breakdown of institutional sign-offs</p>
-            </div>
-            <span className="text-xs font-semibold text-purple-700 bg-purple-50 px-2.5 py-1 rounded-lg">
-              {pendingApprovalsCount} Pending Sign-offs
-            </span>
-          </div>
-
-          <div className="h-64">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={priorityCategoryData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
-                <XAxis dataKey="category" tick={{ fontSize: 11, fill: "#64748B" }} axisLine={false} tickLine={false} />
-                <YAxis tick={{ fontSize: 11, fill: "#64748B" }} axisLine={false} tickLine={false} />
-                <Tooltip 
-                  contentStyle={{ backgroundColor: "#1E293B", borderRadius: "12px", border: "none", color: "#fff", fontSize: "12px" }}
-                />
-                <Bar dataKey="approved" name="Approved" fill="#10B981" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="pending" name="Pending Review" fill="#F59E0B" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-
-      </div>
-
-      {/* HIGH-PRECISION AI PERFORMANCE REPORT CARD */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-        
-        {/* Card Header */}
-        <div className="bg-gradient-to-r from-[#1E1B4B] via-[#312E81] to-[#4338CA] p-6 text-white flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5">
-            <div className="w-12 h-12 rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 flex items-center justify-center text-amber-300 text-xl shadow-inner shrink-0">
-              <Sparkles />
-            </div>
-            <div>
-              <h2 className="text-xl font-bold text-white flex items-center gap-2">
-                {aiReport?.title || "HiéraSync AI Executive Briefing"}
-              </h2>
-              <p className="text-xs text-indigo-200 mt-0.5">
-                Automated intelligence audit for AIML Department HOD & Leadership
+              <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
+                <History className="w-4 h-4 text-purple-600" /> Immutable Academic Audit Trail
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Every workflow change, report verification, deadline shift, and approval decision is recorded with actor ID, previous/new values, and timestamps.
               </p>
             </div>
-          </div>
-
-          <div className="text-left md:text-right">
-            <span className="text-xs bg-indigo-500/30 text-indigo-100 border border-indigo-300/30 px-3 py-1 rounded-full font-medium">
-              Generated: {aiReport?.generated_at ? new Date(aiReport.generated_at).toLocaleDateString() : "Live Snapshot"}
+            <span className="text-xs font-semibold px-2.5 py-1 bg-purple-50 text-purple-700 rounded-md border border-purple-200">
+              {filteredAudit.length} Logged Events
             </span>
           </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="bg-slate-50 text-slate-600 font-bold uppercase tracking-wider border-y border-slate-200">
+                  <th className="py-3 px-4">Event Type</th>
+                  <th className="py-3 px-4">Actor</th>
+                  <th className="py-3 px-4">Action</th>
+                  <th className="py-3 px-4">Previous Value</th>
+                  <th className="py-3 px-4">New Value</th>
+                  <th className="py-3 px-4">Reason / Notes</th>
+                  <th className="py-3 px-4">Timestamp</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredAudit.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-8 text-center text-slate-400 italic">
+                      No audit events recorded yet.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredAudit.map((log, idx) => (
+                    <tr key={idx} className="hover:bg-slate-50/70 transition">
+                      <td className="py-3 px-4">
+                        <span className="font-bold text-[10px] uppercase tracking-wider px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
+                          {log.item_type || "WORKFLOW"}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-slate-800 font-semibold">
+                        {log.actor_name}
+                        <span className="text-[10px] text-slate-400 font-normal block">({log.role_scope || log.actor_role})</span>
+                      </td>
+                      <td className="py-3 px-4 font-bold text-slate-900">
+                        {log.action}
+                      </td>
+                      <td className="py-3 px-4 text-slate-500 font-mono text-[11px]">
+                        {log.previous_start || log.previous_deadline || "—"}
+                      </td>
+                      <td className="py-3 px-4 text-indigo-700 font-mono font-bold text-[11px]">
+                        {log.new_start || log.new_deadline || "—"}
+                      </td>
+                      <td className="py-3 px-4 text-slate-600 max-w-xs truncate" title={log.reason}>
+                        {log.reason || "Automatic workflow update"}
+                      </td>
+                      <td className="py-3 px-4 text-slate-400 text-[11px] whitespace-nowrap">
+                        {log.timestamp ? new Date(log.timestamp).toLocaleString() : "Recently"}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
+      )}
 
-        {/* Structured Executive Briefing Content */}
-        <div className="p-6 grid grid-cols-1 md:grid-cols-2 gap-6 divide-y md:divide-y-0 md:divide-x divide-slate-100">
-          
-          {/* LEFT COLUMN: Section A & Section B */}
-          <div className="space-y-6 pr-0 md:pr-4">
-            
-            {/* Section A: Operational Health Status */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider flex items-center gap-2">
-                  <ShieldCheck className="w-4 h-4 text-emerald-600" /> Section A: Operational Health Status
-                </h3>
-                <span className="text-xs font-semibold bg-emerald-50 text-emerald-700 px-2.5 py-0.5 rounded-full border border-emerald-200">
-                  HEALTHY • {aiEfficiency} Efficiency
-                </span>
-              </div>
-              <p className="text-sm text-slate-700 leading-relaxed font-medium bg-slate-50 p-3.5 rounded-xl border border-slate-200/70">
-                {aiReport?.summary || "AI analysis confirms that the CSE (AIML) Department operates at high efficiency. Core academic workflows, faculty task completion, and student project reviews are progressing according to semester timeline benchmarks."}
-              </p>
+      {/* 6. TAB C: DISTRIBUTION METRICS & ANALYTICS */}
+      {activeTab === 'METRICS' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-xs space-y-4">
+            <h3 className="text-sm font-bold text-slate-900">Verification Decision Breakdown</h3>
+            <div className="h-64 flex items-center justify-center">
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={chartData}
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={60}
+                    outerRadius={85}
+                    paddingAngle={4}
+                    dataKey="value"
+                  >
+                    {chartData.map((entry, index) => (
+                      <Cell key={`cell-${index}`} fill={entry.color} />
+                    ))}
+                  </Pie>
+                  <Tooltip />
+                </PieChart>
+              </ResponsiveContainer>
             </div>
-
-            {/* Section B: Key Department Highlights */}
-            <div className="space-y-3">
-              <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-indigo-600" /> Section B: Department Highlights
-              </h3>
-              <ul className="space-y-2.5 text-xs text-slate-700">
-                <li className="flex items-start gap-2.5 bg-indigo-50/50 p-3 rounded-xl border border-indigo-100/60">
-                  <span className="w-2 h-2 rounded-full bg-indigo-600 mt-1.5 shrink-0" />
-                  <span><strong>{completedTasks} Tasks Completed:</strong> High engagement recorded across faculty members with {completionRateStr} overall completion rate.</span>
-                </li>
-                <li className="flex items-start gap-2.5 bg-indigo-50/50 p-3 rounded-xl border border-indigo-100/60">
-                  <span className="w-2 h-2 rounded-full bg-indigo-600 mt-1.5 shrink-0" />
-                  <span><strong>Active Faculty Coordination:</strong> {activeFaculty} AIML faculty members actively updating task boards & student project records.</span>
-                </li>
-              </ul>
+            <div className="flex justify-center gap-6 text-xs font-semibold text-slate-600">
+              <span className="flex items-center gap-1.5"><i className="w-3 h-3 rounded-full bg-emerald-500" /> Approved ({approvedReports})</span>
+              <span className="flex items-center gap-1.5"><i className="w-3 h-3 rounded-full bg-amber-500" /> Pending ({pendingReports})</span>
+              <span className="flex items-center gap-1.5"><i className="w-3 h-3 rounded-full bg-rose-500" /> Revision / Rejected ({rejectedReports})</span>
             </div>
-
           </div>
 
-          {/* RIGHT COLUMN: Section C & Section D */}
-          <div className="space-y-6 pt-6 md:pt-0 pl-0 md:pl-6">
-            
-            {/* Section C: Critical Bottlenecks */}
-            <div className="space-y-3">
-              <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 text-amber-500" /> Section C: Identified Bottlenecks
-              </h3>
-              <div className="bg-amber-50/60 border border-amber-200/80 rounded-xl p-3.5 text-xs text-amber-900 space-y-2">
-                <div className="flex items-center gap-2 font-bold text-amber-950">
-                  <span>⚠️ Action Required by HOD / Approver</span>
+          <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-xs space-y-4">
+            <h3 className="text-sm font-bold text-slate-900">Audit Compliance & System Integrity</h3>
+            <div className="space-y-3 text-xs text-slate-700">
+              <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 flex items-start gap-2.5">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                <div>
+                  <strong className="text-emerald-950 block">Two-Tier Progress Enforcement</strong>
+                  <span>Reported progress claimed by faculty or student reps strictly cannot modify official verified progress without an explicit HOD approval decision.</span>
                 </div>
-                <p className="leading-relaxed">
-                  {pendingApprovalsCount > 0 
-                    ? `${pendingApprovalsCount} department approval requisitions (Event Proposals / Equipment Requests) are awaiting sign-off.`
-                    : "No critical bottlenecks detected. All urgent approvals are up to date."
-                  }
-                </p>
+              </div>
+              <div className="p-3.5 rounded-lg bg-indigo-50 border border-indigo-200 flex items-start gap-2.5">
+                <ShieldCheck className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+                <div>
+                  <strong className="text-indigo-950 block">Immutable State Auditing</strong>
+                  <span>All report decisions, date rescheduling, and deadline shifts are immutably registered in Firestore `calendar_history` and `activity_logs`.</span>
+                </div>
+              </div>
+              <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 flex items-start gap-2.5">
+                <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div>
+                  <strong className="text-amber-950 block">Audit Log Scoping</strong>
+                  <span>Faculty and classroom student representatives see only their own history. HODs see department-wide activity, and Administrators see institution-wide audit events.</span>
+                </div>
               </div>
             </div>
-
-            {/* Section D: AI Strategic Recommendations */}
-            <div className="space-y-3">
-              <h3 className="text-xs font-bold text-slate-500 uppercase tracking-wider flex items-center gap-2">
-                <Zap className="w-4 h-4 text-indigo-600" /> Section D: AI Strategic Recommendations
-              </h3>
-              <ul className="space-y-2.5 text-xs text-slate-700">
-                {(aiReport?.recommendations || [
-                  "Prioritize pending event proposal approvals before end of week",
-                  "Schedule AI Lab equipment maintenance check with lab assistants",
-                  "Review upcoming project milestones for AIML final year batches"
-                ]).map((rec, idx) => (
-                  <li key={idx} className="flex items-start gap-2.5 bg-slate-50 p-3 rounded-xl border border-slate-200/80 font-medium">
-                    <span className="text-indigo-600 font-bold text-sm leading-none">•</span>
-                    <span>{rec}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-
           </div>
-
         </div>
-
-        {/* Footer CTA */}
-        <div className="bg-slate-50 px-6 py-4 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3 no-print">
-          <span className="text-xs text-slate-500">
-            HiéraSync AI Diagnostic System • Automated Report Engine v2.4
-          </span>
-          <button
-            onClick={handleGenerateReport}
-            disabled={reportLoading}
-            className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${reportLoading ? "animate-spin" : ""}`} />
-            <span>Re-run AI Analysis</span>
-          </button>
-        </div>
-
-      </div>
-
+      )}
     </div>
   );
 }

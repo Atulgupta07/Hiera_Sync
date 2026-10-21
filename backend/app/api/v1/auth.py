@@ -60,6 +60,15 @@ def register(user_in: UserCreate, db: Client = Depends(get_db)):
     }
     
     users_ref.document(fb_user.uid).set(user_data)
+    
+    # Send verification email
+    try:
+        verify_link = firebase_auth.generate_email_verification_link(user_in.email)
+        from app.services.email_service import EmailService
+        EmailService.send_verification_email(user_in.email, verify_link)
+    except Exception as e:
+        print(f"Could not send verification email: {e}")
+        
     return user_data
 
 @router.post("/login", response_model=LoginResponse)
@@ -90,6 +99,38 @@ def login(login_in: LoginRequest, db: Client = Depends(get_db)):
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password",
             headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    # Validate selected account type against actual role
+    account_type = (login_in.account_type or "").strip().upper()
+    if not account_type:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please select your account type before signing in."
+        )
+
+    # Explicit role mapping
+    role_mapping = {
+        "ADMIN": [RoleEnum.ADMIN.value, RoleEnum.PRINCIPAL.value],
+        "HOD": [RoleEnum.HOD.value],
+        "FACULTY": [RoleEnum.FACULTY.value, RoleEnum.TEACHER.value, RoleEnum.TA.value, RoleEnum.STAFF.value, RoleEnum.LAB_ASSISTANT.value],
+        "TEACHER": [RoleEnum.FACULTY.value, RoleEnum.TEACHER.value, RoleEnum.TA.value, RoleEnum.STAFF.value, RoleEnum.LAB_ASSISTANT.value],
+        "STUDENT": [RoleEnum.STUDENT.value, RoleEnum.STUDENT_REP.value]
+    }
+
+    if account_type not in role_mapping:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid account type selected."
+        )
+
+    actual_user_role = (user_doc.get("role") or "").upper()
+    allowed_roles = role_mapping[account_type]
+
+    if actual_user_role not in allowed_roles:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="The selected account type does not match your account. Please select the correct account type."
         )
     
     access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
@@ -130,6 +171,9 @@ def login(login_in: LoginRequest, db: Client = Depends(get_db)):
         joining_date=user_doc.get("joining_date", "Not Available"),
         association=user_doc.get("association", "Regular"),
         avatar_url=user_doc.get("avatar_url"),
+        classroom=user_doc.get("classroom"),
+        section=user_doc.get("section"),
+        semester=user_doc.get("semester"),
         status=user_doc.get("status", "ACTIVE")
     )
     
@@ -146,8 +190,26 @@ def get_me(current_user: User = Depends(get_current_user)):
 @router.post("/forgot-password")
 def forgot_password(req: ForgotPasswordRequest):
     try:
-        link = firebase_auth.generate_password_reset_link(req.email)
-        return {"message": "Password reset email generated", "link": link}
+        import requests
+        # Use Google Firebase Identity Toolkit to send an official password reset email directly to the user's inbox
+        api_key = "AIzaSyBrW1IZBn91ShDdfR0nMU_TKa-v9Nmuykc"
+        url = f"https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key={api_key}"
+        resp = requests.post(url, json={"requestType": "PASSWORD_RESET", "email": req.email}, timeout=10)
+        
+        if resp.status_code != 200:
+            error_data = resp.json().get("error", {})
+            error_msg = error_data.get("message", "Failed to send password reset email.")
+            if "EMAIL_NOT_FOUND" in error_msg:
+                error_msg = "No account found with this email address."
+            raise HTTPException(status_code=400, detail=error_msg)
+
+        # Do NOT return the reset link in the response body so that attackers or unauthorized users
+        # cannot see or click it on screen. The reset link only goes to the user's email inbox.
+        return {
+            "message": f"A secure password reset link has been sent to {req.email}. Please check your email inbox to reset your password."
+        }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -222,6 +284,14 @@ def create_employee(
         "status": "ACTIVE"
     }
     db.collection('users').document(fb_user.uid).set(data)
+    
+    # Send welcome email with password
+    try:
+        from app.services.email_service import EmailService
+        EmailService.send_welcome_employee_email(employee_in.email, employee_in.name, pwd)
+    except Exception as e:
+        print(f"Could not send welcome email: {e}")
+        
     return data
 
 @router.put("/employees/{employee_id}", response_model=EmployeeResponse)

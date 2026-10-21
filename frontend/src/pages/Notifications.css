@@ -5,16 +5,16 @@
 ===================================================== */
 
 :root {
-  --hs-nc-bg: #F5F3EF;
+  --hs-nc-bg: #F8FAFC;
   --hs-nc-surface: #FFFFFF;
-  --hs-nc-surface-subtle: #FAFAF9;
-  --hs-nc-surface-glass: rgba(255, 255, 255, 0.88);
+  --hs-nc-surface-subtle: #F8FAFC;
+  --hs-nc-surface-glass: rgba(255, 255, 255, 0.92);
 
-  --hs-nc-navy: #17233C;
-  --hs-nc-plum: #6D28D9;
-  --hs-nc-plum-hover: #5B21B6;
-  --hs-nc-plum-light: #F5F3FF;
-  --hs-nc-plum-border: #DDD6FE;
+  --hs-nc-navy: #0F172A;
+  --hs-nc-plum: #4338CA;
+  --hs-nc-plum-hover: #3730A3;
+  --hs-nc-plum-light: #EEF2FF;
+  --hs-nc-plum-border: #C7D2FE;
 
   --hs-nc-rose: #C2415A;
   --hs-nc-rose-hover: #9F1239;

@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { tasksApi, aiApi } from "../../api";
 import { TaskResponse, AIPriorityItem } from "../../types";
 import { useAuth } from "../../contexts/AuthContext";
-import { CheckCircle, Clock, AlertCircle, PlayCircle, Loader2, Calendar as CalendarIcon, AlignJustify, GitCommit, ChevronRight } from "lucide-react";
+import { CheckCircle, Clock, AlertCircle, PlayCircle, Calendar as CalendarIcon, AlignJustify, GitCommit, ChevronRight } from "lucide-react";
 import TaskDetailsModal from "./TaskDetailsModal";
 import { TaskCalendarView, TaskTimelineView } from "./TaskViews";
 
@@ -11,7 +11,7 @@ export default function TeacherDashboard() {
   const [tasks, setTasks] = useState<TaskResponse[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [updating, setUpdating] = useState<string | null>(null);
+  // const [updating, setUpdating] = useState<string | null>(null);
   const [aiPriorities, setAiPriorities] = useState<AIPriorityItem[]>([]);
   
   const [currentView, setCurrentView] = useState<"LIST" | "CALENDAR" | "TIMELINE">("LIST");
@@ -40,24 +40,7 @@ export default function TeacherDashboard() {
     }
   };
 
-  const updateProgress = async (task: TaskResponse, newProgress: string) => {
-    try {
-      setUpdating(task.id);
-      let newStatus = task.status;
-      if (newProgress === "100%") {
-        newStatus = task.require_approval ? "Awaiting Approval" : "Completed";
-      } else if (newProgress !== "0%" && task.status === "Pending") {
-        newStatus = "In Progress";
-      }
-
-      await tasksApi.update(task.id, { progress: newProgress, status: newStatus });
-      await fetchData();
-    } catch (err: any) {
-      alert("Failed to update task: " + err.message);
-    } finally {
-      setUpdating(null);
-    }
-  };
+  // updateProgress removed in favor of HOD verification workflow
 
   if (loading) return <div className="p-8 text-center text-slate-500">Loading your tasks...</div>;
 
@@ -135,7 +118,7 @@ export default function TeacherDashboard() {
                         </thead>
                         <tbody className="divide-y divide-slate-100">
                           {tasks.map(task => {
-                            const hasSubtasks = task.subtasks && task.subtasks.length > 0;
+                            // const hasSubtasks = task.subtasks && task.subtasks.length > 0;
                             return (
                             <tr key={task.id} className="hover:bg-slate-50/50 transition cursor-pointer" onClick={() => setSelectedTask(task)}>
                               <td className="px-6 py-4">
@@ -170,28 +153,18 @@ export default function TeacherDashboard() {
                                 </span>
                               </td>
                               <td className="px-6 py-4" onClick={e => e.stopPropagation()}>
-                                <div className="flex items-center gap-3">
-                                  {hasSubtasks ? (
-                                    <div className="w-full text-xs font-bold text-indigo-600 bg-indigo-50 py-1.5 px-3 rounded-lg text-center cursor-pointer" onClick={() => setSelectedTask(task)}>
-                                       {task.progress} (See Checklist)
-                                    </div>
-                                  ) : (
-                                    <>
-                                       <select 
-                                         className="bg-slate-50 border border-slate-200 text-slate-700 rounded-lg text-xs p-1.5 font-medium w-full focus:ring-2 focus:ring-indigo-500 outline-none disabled:opacity-50"
-                                         value={task.progress || "0%"}
-                                         onChange={(e) => updateProgress(task, e.target.value)}
-                                         disabled={updating === task.id || task.status === "Completed" || task.status === "Awaiting Approval"}
-                                       >
-                                         <option value="0%">0% - Not Started</option>
-                                         <option value="25%">25% - Quarter</option>
-                                         <option value="50%">50% - Halfway</option>
-                                         <option value="75%">75% - Almost</option>
-                                         <option value="100%">100% - Done</option>
-                                       </select>
-                                       {updating === task.id && <Loader2 className="w-4 h-4 animate-spin text-indigo-500 shrink-0" />}
-                                    </>
-                                  )}
+                                <div className="flex flex-col gap-1 cursor-pointer" onClick={() => setSelectedTask(task)}>
+                                  <div className="flex items-center justify-between text-xs">
+                                    <span className="font-bold text-slate-700">{task.verified_progress || task.progress || '0%'}</span>
+                                    {task.verification_status === 'PENDING' && (
+                                      <span className="text-[10px] text-amber-600 bg-amber-50 px-1.5 py-0.5 rounded font-semibold border border-amber-200">
+                                        {task.reported_progress} (Review Pending)
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="w-full bg-slate-200 rounded-full h-1.5 overflow-hidden">
+                                    <div className="bg-indigo-600 h-1.5 rounded-full" style={{ width: task.verified_progress || task.progress || '0%' }}></div>
+                                  </div>
                                 </div>
                               </td>
                             </tr>

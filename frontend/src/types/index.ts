@@ -1,4 +1,4 @@
-export type RoleEnum = 'FACULTY' | 'ADMIN' | 'HOD';
+export type RoleEnum = 'FACULTY' | 'ADMIN' | 'HOD' | 'STUDENT' | 'STUDENT_REP' | 'TEACHER';
 
 export interface UserBase {
   name: string;
@@ -6,11 +6,14 @@ export interface UserBase {
   role: RoleEnum;
   department_id?: string;
   designation?: string;
+  classroom?: string;
+  section?: string;
+  semester?: string;
+  phone?: string;
   area_of_interest?: string;
   joining_date?: string;
   association?: string;
   avatar_url?: string;
-  phone?: string;
   whatsapp_enabled?: boolean;
 }
 
@@ -22,6 +25,7 @@ export interface UserResponse extends UserBase {
 export interface LoginRequest {
   email: string;
   password?: string;
+  account_type: string;
   rememberMe?: boolean;
 }
 
@@ -99,14 +103,14 @@ export interface EventCreate {
   category?: string;
   type?: string;
   person?: string;
+  description?: string;
   organizer_id?: string;
   organizer_name?: string;
   participant_ids?: string[];
   participant_names?: string[];
   location?: string;
-  description?: string;
-  priority?: string;
   status?: string;
+  priority?: string;
   recurrence?: string;
   meeting_link?: string;
   notes?: string;
@@ -135,12 +139,12 @@ export interface EventUpdate {
   category?: string;
   type?: string;
   person?: string;
+  description?: string;
   organizer_id?: string;
   organizer_name?: string;
   participant_ids?: string[];
   participant_names?: string[];
   location?: string;
-  description?: string;
   priority?: string;
   status?: string;
   recurrence?: string;
@@ -148,6 +152,7 @@ export interface EventUpdate {
   notes?: string;
   send_whatsapp_reminder?: boolean;
   reminder_timing?: string;
+  reschedule_reason?: string;
   is_institutional?: boolean;
   is_institutional_calendar?: boolean;
   is_academic_calendar?: boolean;
@@ -164,8 +169,12 @@ export interface EventUpdate {
 export interface EventResponse extends EventCreate {
   id: string;
   creator_id?: string;
+  creator_name?: string;
+  creator_role?: string;
   created_at?: string;
   updated_at?: string;
+  approval_id?: string;
+  requires_approval?: boolean;
 }
 
 export interface InstitutionalEventItem {
@@ -246,6 +255,15 @@ export interface TaskCreate {
   assigned_id?: string;
   subtasks?: Subtask[];
   goal_id?: string;
+  verified_progress?: string;
+  reported_progress?: string;
+  verification_status?: string;
+  verified_by?: string;
+  verified_at?: string;
+  rejection_reason?: string;
+  depends_on?: string[];
+  dependency_status?: "READY" | "BLOCKED" | "COMPLETED";
+  blocked_by?: any[];
 }
 
 export interface TaskUpdate {
@@ -265,6 +283,10 @@ export interface TaskUpdate {
   assigned_id?: string;
   subtasks?: Subtask[];
   goal_id?: string;
+  reschedule_reason?: string;
+  depends_on?: string[];
+  dependency_status?: "READY" | "BLOCKED" | "COMPLETED";
+  blocked_by?: any[];
 }
 
 export interface TaskResponse extends TaskCreate {
@@ -275,6 +297,7 @@ export interface TaskResponse extends TaskCreate {
   risk_factors?: string[];
   comments?: TaskCommentResponse[];
   attachments?: TaskAttachmentResponse[];
+  blocks?: any[];
 }
 
 export interface ApprovalCreate {
@@ -284,7 +307,11 @@ export interface ApprovalCreate {
   priority?: string;
   status?: string;
   comments?: string;
-  type?: string;
+  event_id?: string;
+  department_id?: string;
+  requester_id?: string;
+  approver_id?: string;
+  item_type?: string;
 }
 
 export interface ApprovalUpdate {
@@ -517,6 +544,7 @@ export interface AIDashboardSummaryResponse {
   department_health_trend: string;
   risk_summary: string;
   ai_insights: string[];
+  insights?: string[];
   teacher_priorities?: AIPriorityItem[];
   hod_actions?: HODActionItem[];
 }
@@ -532,7 +560,14 @@ export interface ReportAttachmentItem {
 export interface ReportCreate {
   title: string;
   description: string;
-  attachments?: ReportAttachmentItem[];
+  reported_progress?: string;
+  attachments?: TaskAttachmentResponse[];
+}
+
+export interface ReportUpdate {
+  status?: string;
+  review_notes?: string;
+  accepted_progress?: string;
 }
 
 export interface ReportResponse {
@@ -543,12 +578,15 @@ export interface ReportResponse {
   department_id: string;
   title: string;
   description: string;
-  attachments: ReportAttachmentItem[];
+  reported_progress?: string;
+  attachments: TaskAttachmentResponse[];
   status: string;
   created_at: string;
   review_notes?: string;
   reviewed_at?: string;
   reviewed_by?: string;
+  accepted_progress?: string;
+  rejection_reason?: string;
 }
 
 export interface AIChecklistResponse {

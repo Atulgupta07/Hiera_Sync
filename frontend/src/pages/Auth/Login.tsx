@@ -1,6 +1,7 @@
 import { useNavigate, Link } from "react-router-dom";
 import { useState, FormEvent } from "react";
 import { useAuth } from "../../contexts/AuthContext";
+import { authApi } from "../../api";
 
 import {
   Eye,
@@ -12,7 +13,8 @@ import {
   ShieldCheck,
   BrainCircuit,
   CheckCircle2,
-  Sparkles,
+  AlertCircle,
+  X
 } from "lucide-react";
 
 import "./Login.css";
@@ -23,31 +25,67 @@ export default function Login() {
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [roleIntent, setRoleIntent] = useState("FACULTY");
+  const [roleIntent, setRoleIntent] = useState("");
   const [rememberMe, setRememberMe] = useState(false);
 
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
 
+  // Forgot password modal state
+  const [showForgotModal, setShowForgotModal] = useState(false);
+  const [forgotEmail, setForgotEmail] = useState("");
+  const [forgotLoading, setForgotLoading] = useState(false);
+  const [forgotSuccess, setForgotSuccess] = useState<string | null>(null);
+  const [forgotError, setForgotError] = useState("");
+
   const handleLogin = async (e?: FormEvent) => {
     if (e) e.preventDefault();
+
+    if (!roleIntent) {
+      setError("Please select your account type before signing in.");
+      return;
+    }
 
     setError("");
     setLoading(true);
 
     try {
       await login({
-        email,
+        email: email.trim(),
         password,
+        account_type: roleIntent,
         rememberMe,
       });
 
       navigate("/dashboard");
     } catch (err: any) {
       setError(err.message || "Failed to log in");
+      // Clear password on failed login
+      setPassword("");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleForgotPassword = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!forgotEmail) {
+      setForgotError("Please enter your college email address.");
+      return;
+    }
+
+    setForgotLoading(true);
+    setForgotError("");
+    setForgotSuccess(null);
+
+    try {
+      const res: any = await authApi.forgotPassword({ email: forgotEmail.trim() });
+      setForgotSuccess(res?.message || `A password reset link has been dispatched to ${forgotEmail}. Please check your email inbox.`);
+    } catch (err: any) {
+      setForgotError(err.message || "Failed to send password reset email.");
+    } finally {
+      setForgotLoading(false);
     }
   };
 
@@ -98,57 +136,51 @@ export default function Login() {
               </Link>
 
               {/* Main Tagline & Hero Copy */}
-              <div className="login-hero-text">
-                <div className="login-institution-tag">
-                  <Sparkles size={13} className="text-amber-300" />
-                  <span>SBJIT NAGPUR • CSE (AI & ML)</span>
+              <div className="login-visual-hero">
+                <div className="login-pill-badge">
+                  <span className="login-pill-dot" />
+                  <span>SECURE INSTITUTIONAL PORTAL</span>
                 </div>
 
                 <h2>
-                  Intelligent Departmental Governance & Academic Workflows
+                  Department Orchestration & Workflow Intelligence
                 </h2>
 
                 <p>
-                  A unified academic workspace for faculty members, task pipelines,
-                  approval queues, and institutional intelligence.
+                  Centralized academic coordination, role-scoped task pipelines,
+                  calendar alignment, and department analytics for SBJIT Nagpur.
                 </p>
               </div>
 
-              {/* Frosted Glass Feature Cards */}
-              <div className="login-feature-cards">
-
-                <div className="login-feature-card">
-                  <div className="login-feature-icon plum">
-                    <BrainCircuit size={18} />
+              {/* Value Highlights Pill Row */}
+              <div className="login-visual-features">
+                <div className="login-feature-item">
+                  <div className="login-feature-icon">
+                    <ShieldCheck size={16} />
                   </div>
-                  <div>
-                    <strong>AI-Powered Automation</strong>
-                    <span>Automated departmental reporting and deadline tracking</span>
-                  </div>
-                </div>
-
-                <div className="login-feature-card">
-                  <div className="login-feature-icon emerald">
-                    <CheckCircle2 size={18} />
-                  </div>
-                  <div>
-                    <strong>Institutional Verification</strong>
-                    <span>Direct HOD & Dean approval management workflow</span>
+                  <div className="login-feature-text">
+                    <strong>Enterprise RBAC</strong>
+                    <span>Admin • HOD • Faculty</span>
                   </div>
                 </div>
 
+                <div className="login-feature-item">
+                  <div className="login-feature-icon">
+                    <BrainCircuit size={16} />
+                  </div>
+                  <div className="login-feature-text">
+                    <strong>Smart Insights</strong>
+                    <span>Predictive workload AI</span>
+                  </div>
+                </div>
               </div>
 
-              {/* Security Badge Footer */}
-              <div className="login-security-footer">
-                <div className="login-security-item">
-                  <ShieldCheck size={16} />
-                  <span>Enterprise Grade Security</span>
+              {/* Bottom Trust Watermark */}
+              <div className="login-visual-footer">
+                <div className="login-trust-icon">
+                  <CheckCircle2 size={16} />
                 </div>
-                <span>•</span>
-                <div className="login-security-item">
-                  <span>SBJIT Campus Portal v2.4</span>
-                </div>
+                <span>SB Jain Institute of Technology, Management & Research</span>
               </div>
 
             </div>
@@ -157,14 +189,13 @@ export default function Login() {
 
         </section>
 
+        {/* RIGHT SIDE: AUTHENTICATION FORM CARD */}
+        <section className="login-form-panel">
 
-        {/* RIGHT SIDE: PREMIUM AUTHENTICATION CARD */}
-        <section className="login-card-panel">
+          <div className="login-card-inner">
 
-          <div className="login-card">
-
-            {/* Mobile Header Brand */}
-            <div className="login-mobile-brand">
+            {/* Mobile Header */}
+            <div className="login-mobile-header">
               <Link to="/" className="login-brand-link-mobile">
                 <div className="login-brand-logo-mobile">
                   <GraduationCap size={22} />
@@ -218,12 +249,19 @@ export default function Login() {
                     value={roleIntent}
                     onChange={(e) => setRoleIntent(e.target.value)}
                     className="login-select"
+                    required
                   >
-                    <option value="FACULTY">
-                      Faculty / Staff
+                    <option value="" disabled>
+                      -- Select Your Account Type --
                     </option>
                     <option value="ADMIN">
-                      Administrator / HOD
+                      Administrator
+                    </option>
+                    <option value="HOD">
+                      Head of Department (HOD)
+                    </option>
+                    <option value="FACULTY">
+                      Faculty / Staff (Teacher)
                     </option>
                     <option value="STUDENT">
                       Student / Member
@@ -261,6 +299,13 @@ export default function Login() {
 
                   <button
                     type="button"
+                    onClick={() => {
+                      setForgotEmail(email);
+                      setForgotError("");
+                      setForgotSuccess(null);
+                      
+                      setShowForgotModal(true);
+                    }}
                     className="login-forgot-btn"
                   >
                     Forgot Password?
@@ -347,6 +392,100 @@ export default function Login() {
         </section>
 
       </div>
+
+      {/* FORGOT PASSWORD MODAL */}
+      {showForgotModal && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-100 relative">
+            <button
+              onClick={() => setShowForgotModal(false)}
+              className="absolute top-4 right-4 text-slate-400 hover:text-slate-600 transition-colors"
+            >
+              <X size={20} />
+            </button>
+
+            <div className="flex items-center gap-2 mb-2">
+              <div className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold">
+                <Lock size={16} />
+              </div>
+              <h3 className="text-lg font-bold text-slate-800">Reset Your Password</h3>
+            </div>
+
+            <p className="text-xs text-slate-500 mb-4 leading-relaxed">
+              Enter your registered college email. A verified Firebase password reset action link will be generated.
+            </p>
+
+            {forgotError && (
+              <div className="mb-4 p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl flex items-center gap-2">
+                <AlertCircle size={15} className="shrink-0" />
+                <span>{forgotError}</span>
+              </div>
+            )}
+
+            {forgotSuccess ? (
+              <div className="mb-4 p-4 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-xl space-y-3">
+                <div className="flex items-center gap-2 font-bold text-sm">
+                  <CheckCircle2 size={16} />
+                  <span>Reset Email Sent</span>
+                </div>
+                
+                <p className="leading-relaxed text-slate-700">
+                  {forgotSuccess}
+                </p>
+
+                <p className="text-[11px] text-slate-500">
+                  For security, the password reset link is sent exclusively to the email address above. Please open your email to complete the password reset.
+                </p>
+
+                <div className="pt-2">
+                  <button
+                    onClick={() => setShowForgotModal(false)}
+                    className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2.5 rounded-xl text-xs transition-colors shadow-sm"
+                  >
+                    Back to Sign In
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handleForgotPassword} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Email Address
+                  </label>
+                  <div className="relative">
+                    <Mail size={16} className="absolute left-3 top-3 text-slate-400" />
+                    <input
+                      type="email"
+                      required
+                      placeholder="name@sbjit.edu.in"
+                      value={forgotEmail}
+                      onChange={(e) => setForgotEmail(e.target.value)}
+                      className="w-full text-sm pl-9 pr-3 py-2 border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowForgotModal(false)}
+                    className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-lg"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={forgotLoading}
+                    className="px-4 py-2 text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg disabled:opacity-50 flex items-center gap-1.5"
+                  >
+                    {forgotLoading ? "Processing..." : "Generate Reset Link"}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
 
     </div>
   );

@@ -1,9 +1,10 @@
 import { useState, useEffect } from "react";
 import { tasksApi, employeesApi } from "../../api";
-import { TaskCreate, EmployeeResponse } from "../../types";
+import { TaskCreate, EmployeeResponse, TaskResponse } from "../../types";
 
 export default function CreateTaskModal({ onClose, onSuccess, initialData = {} }: any) {
   const [facultyList, setFacultyList] = useState<EmployeeResponse[]>([]);
+  const [availableTasks, setAvailableTasks] = useState<TaskResponse[]>([]);
   const [taskForm, setTaskForm] = useState<TaskCreate>({
     title: initialData.title || "", 
     description: initialData.description || "", 
@@ -12,11 +13,16 @@ export default function CreateTaskModal({ onClose, onSuccess, initialData = {} }
     deadline: initialData.deadline || "", 
     deadline_time: "", priority: "High",
     estimated_effort: "", reminder: "1 day before", require_approval: false,
-    status: "Pending", progress: "0%", subtasks: []
+    status: "Pending", progress: "0%", subtasks: [],
+    depends_on: []
   });
 
   useEffect(() => {
-    employeesApi.getAll().then(setFacultyList);
+    employeesApi.getAll().then(setFacultyList).catch(() => {});
+    tasksApi.getAll().then(tasks => {
+      // Filter out completed tasks or tasks from other departments if applicable
+      setAvailableTasks(tasks || []);
+    }).catch(() => {});
   }, []);
 
   const handleCreateTask = async () => {
@@ -41,6 +47,15 @@ export default function CreateTaskModal({ onClose, onSuccess, initialData = {} }
       onSuccess(createdTask);
     } catch(err: any) {
       alert("Error creating task: " + err.message);
+    }
+  };
+
+  const toggleDependency = (taskId: string) => {
+    const current = taskForm.depends_on || [];
+    if (current.includes(taskId)) {
+      setTaskForm({ ...taskForm, depends_on: current.filter(id => id !== taskId) });
+    } else {
+      setTaskForm({ ...taskForm, depends_on: [...current, taskId] });
     }
   };
 
@@ -113,6 +128,45 @@ export default function CreateTaskModal({ onClose, onSuccess, initialData = {} }
                  <input type="text" placeholder="e.g. 4 hours" className="flex-1 border p-2.5 rounded-lg bg-slate-50" value={taskForm.estimated_effort} onChange={e => setTaskForm({...taskForm, estimated_effort: e.target.value})} />
               </div>
             </div>
+
+            {/* Task Prerequisites / Dependencies */}
+            <div className="md:col-span-2 bg-slate-50 p-3 rounded-xl border border-slate-200">
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5 flex items-center justify-between">
+                <span>🔗 Task Prerequisites (Must complete before this task can start)</span>
+                <span className="text-[11px] font-normal text-slate-400">{(taskForm.depends_on || []).length} selected</span>
+              </label>
+              {availableTasks.length === 0 ? (
+                <p className="text-xs text-slate-400 italic">No existing department tasks available to set as prerequisite.</p>
+              ) : (
+                <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
+                  {availableTasks.map(t => {
+                    const isChecked = (taskForm.depends_on || []).includes(t.id);
+                    return (
+                      <label 
+                        key={t.id} 
+                        className={`flex items-center justify-between p-2 rounded-lg border text-xs cursor-pointer transition ${
+                          isChecked ? 'bg-indigo-50 border-indigo-300 text-indigo-900 font-medium' : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2">
+                          <input 
+                            type="checkbox" 
+                            checked={isChecked} 
+                            onChange={() => toggleDependency(t.id)}
+                            className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500"
+                          />
+                          <span>{t.title}</span>
+                        </div>
+                        <span className="text-[10px] text-slate-400 font-normal">
+                          {t.assigned || "Unassigned"} ({t.verified_progress || t.progress || "0%"})
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
             <div className="flex items-end pb-2">
               <label className="flex items-center gap-2 cursor-pointer">
                 <input type="checkbox" className="w-5 h-5 rounded text-indigo-600 focus:ring-indigo-500" checked={taskForm.require_approval} onChange={e => setTaskForm({...taskForm, require_approval: e.target.checked})} />

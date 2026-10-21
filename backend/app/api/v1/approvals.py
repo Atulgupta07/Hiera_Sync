@@ -8,6 +8,8 @@ from app.database.session import get_db
 from app.schemas.schemas import ApprovalCreate, ApprovalUpdate, ApprovalResponse
 from app.auth.permissions import get_current_active_user, check_role
 from app.models.models import User, RoleEnum
+from app.api.v1.notifications import trigger_notification
+from app.utils.logging import logger
 
 router = APIRouter()
 
@@ -64,68 +66,44 @@ def get_approvals(
     db: Client = Depends(get_db),
     current_user: User = Depends(get_current_active_user)
 ):
+    """
+    Retrieve real approval requests from database with department and user scoping.
+    HOD/Admin sees requests for their department or where assigned/approver_id matches.
+    Faculty/Teacher sees requests they submitted.
+    """
     approvals_ref = db.collection('approvals')
     docs = list(approvals_ref.stream())
     approvals = []
+    
+    is_admin_or_hod = current_user.role in [RoleEnum.ADMIN, RoleEnum.HOD]
+    
     if docs:
         for doc in docs:
-            data = doc.to_dict()
-            if not data.get("type"):
-                data["type"] = "Academic Approval"
-            approvals.append(data)
+            app_data = doc.to_dict()
+            # Department scoping
+            dept_id = app_data.get("department_id")
+            if dept_id and current_user.department_id and dept_id != current_user.department_id:
+                continue
+            
+            # Role scoping
+            if not is_admin_or_hod:
+                # Faculty only sees requests they submitted
+                if app_data.get("requester_id") != current_user.id:
+                    continue
+            else:
+                # HOD/Admin sees requests where they are approver or in their department
+                if app_data.get("approver_id") and app_data.get("approver_id") != current_user.id and current_user.role != RoleEnum.ADMIN:
+                    # If this HOD is not the specific approver and not in the same department, skip
+                    if dept_id != current_user.department_id:
+                        continue
+                        
+            approvals.append(app_data)
     else:
-        approvals = [dict(a) for a in DEFAULT_APPROVALS]
-
-    # Also aggregate any tasks submitted by faculty with 'Awaiting Approval'
-    try:
-        task_docs = list(db.collection('tasks').where(filter=FieldFilter('status', '==', 'Awaiting Approval')).stream())
-        for td in task_docs:
-            t = td.to_dict()
-            task_app_id = f"task_{t.get('id', td.id)}"
-            # Avoid duplicate if already present
-            if not any(a["id"] == task_app_id for a in approvals):
-                approvals.append({
-                    "id": task_app_id,
-                    "title": f"Task Completion: {t.get('title', 'Task')}",
-                    "requested": t.get("assigned", "Faculty Member"),
-                    "assigned": "Department Admin",
-                    "priority": t.get("priority", "Medium"),
-                    "status": "Pending",
-                    "type": "Task Completion",
-                    "comments": t.get("description") or "Submitted for HOD completion review.",
-                    "created_at": t.get("created_at") or datetime.utcnow().isoformat(),
-                    "user_id": t.get("assigned_id")
-                })
-    except Exception:
-        pass
-
-    # Role-based filtering:
-    # If user is Faculty (not ADMIN or HOD), strictly return only approvals belonging to them
-    if current_user.role not in [RoleEnum.ADMIN, RoleEnum.HOD]:
-        user_name = (current_user.name or "").strip().lower()
-        user_email = (current_user.email or "").strip().lower()
-        user_id = str(current_user.id or "")
-
-        filtered = []
-        for a in approvals:
-            req_str = str(a.get("requested", "")).lower()
-            assign_str = str(a.get("assigned", "")).lower()
-            a_user_id = str(a.get("user_id", ""))
-            a_req_id = str(a.get("requested_id", ""))
-
-            matches = (
-                (a_user_id and a_user_id == user_id) or
-                (a_req_id and a_req_id == user_id) or
-                (user_name and user_name in req_str) or
-                (user_email and user_email in req_str) or
-                (user_name and user_name in assign_str)
-            )
-            if matches:
-                filtered.append(a)
-        approvals = filtered
-
-    # Sort approvals by created_at descending
-    approvals.sort(key=lambda x: str(x.get("created_at", "")), reverse=True)
+        # Fallback to defaults only if collection is completely empty
+        approvals = DEFAULT_APPROVALS
+        
+    # Sort with Pending first, then by created_at descending
+    approvals.sort(key=lambda x: (0 if (x.get("status") or "").lower() == "pending" else 1, x.get("created_at") or ""), reverse=False)
     return approvals
 
 @router.post("/", response_model=ApprovalResponse)
@@ -137,6 +115,8 @@ def create_approval(
     approval_id = str(uuid.uuid4())
     db_approval = approval.dict()
     db_approval['id'] = approval_id
+    db_approval['requester_id'] = current_user.id
+    db_approval['department_id'] = current_user.department_id
     db_approval['created_at'] = datetime.utcnow().isoformat()
     if not db_approval.get('type'):
         db_approval['type'] = "Academic Approval"
@@ -150,38 +130,15 @@ def create_approval(
 @router.put("/{approval_id}/approve", response_model=ApprovalResponse)
 def approve_request(
     approval_id: str,
-    action: Optional[ApprovalUpdate] = None,
+    payload: Optional[ApprovalUpdate] = None,
     db: Client = Depends(get_db),
     current_user: User = Depends(check_role([RoleEnum.ADMIN, RoleEnum.HOD]))
 ):
-    now = datetime.utcnow().isoformat()
-    review_comments = action.comments if action and action.comments else None
-
-    # Handle bridged task approval
-    if approval_id.startswith("task_"):
-        real_task_id = approval_id.replace("task_", "")
-        task_ref = db.collection('tasks').document(real_task_id)
-        task_doc = task_ref.get()
-        if task_doc.exists:
-            t_data = task_doc.to_dict()
-            task_ref.update({
-                "status": "Completed",
-                "progress": "100%",
-                "reviewed_at": now
-            })
-            return {
-                "id": approval_id,
-                "title": f"Task Completion: {t_data.get('title', 'Task')}",
-                "requested": t_data.get("assigned", "Faculty Member"),
-                "assigned": "Department Admin",
-                "priority": t_data.get("priority", "Medium"),
-                "status": "Approved",
-                "type": "Task Completion",
-                "comments": review_comments or t_data.get("description"),
-                "created_at": t_data.get("created_at", now),
-                "reviewed_at": now
-            }
-
+    """
+    Approve an approval request.
+    Verifies that the HOD belongs to the same department or is the designated approver.
+    Synchronizes the corresponding event status to APPROVED / UPCOMING.
+    """
     doc_ref = db.collection('approvals').document(approval_id)
     doc = doc_ref.get()
     
@@ -195,52 +152,81 @@ def approve_request(
                 return a
         raise HTTPException(status_code=404, detail="Approval request not found")
         
+    app_data = doc.to_dict()
+    
+    # Enforce authorization: HOD must match department
+    req_dept = app_data.get("department_id")
+    if req_dept and current_user.department_id and req_dept != current_user.department_id and current_user.role != RoleEnum.ADMIN:
+        raise HTTPException(status_code=403, detail="Not authorized to approve requests from another department")
+        
+    # Check invalid transition
+    current_status = (app_data.get("status") or "").lower()
+    if current_status == "approved":
+        return app_data
+    if current_status == "rejected":
+        raise HTTPException(status_code=400, detail="Cannot approve an already rejected request.")
+
+    now_iso = datetime.utcnow().isoformat()
     update_fields = {
         "status": "Approved",
-        "reviewed_at": now
+        "reviewed_at": now_iso,
+        "reviewed_by": current_user.id,
+        "reviewer_name": current_user.name
     }
-    if review_comments:
-        update_fields["comments"] = review_comments
+    if payload and payload.comments:
+        update_fields["comments"] = payload.comments
 
     doc_ref.update(update_fields)
-    res = doc_ref.get().to_dict()
-    return res
+    
+    # Sync linked Event if item_type == "EVENT" or event_id is present
+    event_id = app_data.get("event_id")
+    event_title = app_data.get("title", "Event")
+    if event_id:
+        evt_ref = db.collection('events').document(event_id)
+        evt_doc = evt_ref.get()
+        if evt_doc.exists:
+            evt_data = evt_doc.to_dict()
+            event_title = evt_data.get("title", event_title)
+            evt_ref.update({
+                "status": "UPCOMING",
+                "requires_approval": False,
+                "approved_by": current_user.id,
+                "approved_at": now_iso,
+                "updated_at": now_iso
+            })
+            logger.info(f"Synchronized event {event_id} status to UPCOMING following HOD approval.")
+            
+    # Notify requesting teacher
+    requester_id = app_data.get("requester_id")
+    if requester_id:
+        try:
+            trigger_notification(
+                db=db,
+                user_id=requester_id,
+                notif_type="Approval",
+                title=f"Event Approved: {event_title}",
+                message=f"HOD {current_user.name} approved your event request: '{event_title}'. It is now scheduled on the calendar.",
+                target_route="/calendar",
+                priority="High",
+                icon="✅"
+            )
+        except Exception as e:
+            logger.error(f"Failed to notify requester {requester_id}: {e}")
+
+    return doc_ref.get().to_dict()
 
 @router.put("/{approval_id}/reject", response_model=ApprovalResponse)
 def reject_request(
     approval_id: str,
-    action: Optional[ApprovalUpdate] = None,
+    payload: Optional[ApprovalUpdate] = None,
     db: Client = Depends(get_db),
     current_user: User = Depends(check_role([RoleEnum.ADMIN, RoleEnum.HOD]))
 ):
-    now = datetime.utcnow().isoformat()
-    rejection_reason = action.comments if action and action.comments else None
-
-    # Handle bridged task rejection
-    if approval_id.startswith("task_"):
-        real_task_id = approval_id.replace("task_", "")
-        task_ref = db.collection('tasks').document(real_task_id)
-        task_doc = task_ref.get()
-        if task_doc.exists:
-            t_data = task_doc.to_dict()
-            task_ref.update({
-                "status": "Revision Required",
-                "progress": "50%",
-                "reviewed_at": now
-            })
-            return {
-                "id": approval_id,
-                "title": f"Task Completion: {t_data.get('title', 'Task')}",
-                "requested": t_data.get("assigned", "Faculty Member"),
-                "assigned": "Department Admin",
-                "priority": t_data.get("priority", "Medium"),
-                "status": "Rejected",
-                "type": "Task Completion",
-                "comments": rejection_reason or "Revision required by HOD.",
-                "created_at": t_data.get("created_at", now),
-                "reviewed_at": now
-            }
-
+    """
+    Reject an approval request.
+    Verifies that the HOD belongs to the same department or is the designated approver.
+    Synchronizes the corresponding event status to REJECTED.
+    """
     doc_ref = db.collection('approvals').document(approval_id)
     doc = doc_ref.get()
     
@@ -254,16 +240,67 @@ def reject_request(
                 return a
         raise HTTPException(status_code=404, detail="Approval request not found")
         
+    app_data = doc.to_dict()
+    
+    # Enforce authorization: HOD must match department
+    req_dept = app_data.get("department_id")
+    if req_dept and current_user.department_id and req_dept != current_user.department_id and current_user.role != RoleEnum.ADMIN:
+        raise HTTPException(status_code=403, detail="Not authorized to reject requests from another department")
+
+    current_status = (app_data.get("status") or "").lower()
+    if current_status == "rejected":
+        return app_data
+    if current_status == "approved":
+        raise HTTPException(status_code=400, detail="Cannot reject an already approved request.")
+
+    now_iso = datetime.utcnow().isoformat()
+    rejection_reason = payload.comments if payload and payload.comments else "No specific reason provided."
     update_fields = {
         "status": "Rejected",
-        "reviewed_at": now
+        "reviewed_at": now_iso,
+        "reviewed_by": current_user.id,
+        "reviewer_name": current_user.name,
+        "comments": rejection_reason
     }
-    if rejection_reason:
-        update_fields["comments"] = rejection_reason
 
     doc_ref.update(update_fields)
-    res = doc_ref.get().to_dict()
-    return res
+
+    # Sync linked Event if item_type == "EVENT" or event_id is present
+    event_id = app_data.get("event_id")
+    event_title = app_data.get("title", "Event")
+    if event_id:
+        evt_ref = db.collection('events').document(event_id)
+        evt_doc = evt_ref.get()
+        if evt_doc.exists:
+            evt_data = evt_doc.to_dict()
+            event_title = evt_data.get("title", event_title)
+            evt_ref.update({
+                "status": "REJECTED",
+                "rejection_reason": rejection_reason,
+                "rejected_by": current_user.id,
+                "rejected_at": now_iso,
+                "updated_at": now_iso
+            })
+            logger.info(f"Synchronized event {event_id} status to REJECTED.")
+
+    # Notify requesting teacher
+    requester_id = app_data.get("requester_id")
+    if requester_id:
+        try:
+            trigger_notification(
+                db=db,
+                user_id=requester_id,
+                notif_type="Approval",
+                title=f"Event Rejected: {event_title}",
+                message=f"HOD {current_user.name} rejected your event request '{event_title}'. Reason: {rejection_reason}",
+                target_route="/calendar",
+                priority="High",
+                icon="❌"
+            )
+        except Exception as e:
+            logger.error(f"Failed to notify requester {requester_id}: {e}")
+
+    return doc_ref.get().to_dict()
 
 @router.delete("/{approval_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_approval(
@@ -282,4 +319,3 @@ def delete_approval(
         
     doc_ref.delete()
     return None
-

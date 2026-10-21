@@ -8,7 +8,7 @@ from app.schemas.schemas import FacultyPerformance
 from app.auth.permissions import check_role
 from app.models.models import User, RoleEnum
 from app.api.v1.ai import get_days_remaining, get_days_overdue
-from app.api.v1.tasks import DEFAULT_TASKS
+
 
 router = APIRouter()
 

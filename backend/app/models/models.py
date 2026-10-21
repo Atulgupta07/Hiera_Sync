@@ -76,6 +76,9 @@ class User(BaseModel):
     avatar_url: Optional[str] = None
     phone: Optional[str] = None
     whatsapp_enabled: Optional[bool] = False
+    classroom: Optional[str] = None
+    section: Optional[str] = None
+    semester: Optional[str] = None
     status: str = "ACTIVE"
 
 class Department(BaseModel):

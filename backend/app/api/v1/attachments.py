@@ -85,11 +85,13 @@ def validate_task_access(task_id: str, db: Client, current_user: User) -> dict:
         task_data = task_doc.to_dict() or {}
     
     assigned_id = task_data.get('assigned_id') or task_data.get('assigned_to')
-    if current_user.role == RoleEnum.FACULTY and assigned_id != current_user.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, 
-            detail="Access denied to this task"
-        )
+    assignee_ids = task_data.get('assignee_ids', [])
+    if current_user.role in [RoleEnum.FACULTY, RoleEnum.STUDENT, RoleEnum.STUDENT_REP, RoleEnum.TEACHER]:
+        if assigned_id != current_user.id and current_user.id not in assignee_ids and current_user.name.lower() not in task_data.get('assigned', '').lower():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, 
+                detail="Access denied to this task"
+            )
         
     return task_data
 
@@ -169,6 +171,9 @@ def upload_task_attachment(
         "task_id": task_id
     })
     
+    from app.api.v1.tasks import record_task_activity
+    record_task_activity(db, task_id, 'DOCUMENT_UPLOADED', current_user.id, current_user.name, description=file.filename, doc_ref=file_id)
+    
     return db_attachment
 
 @router.get("/{task_id}/{attachment_id}/download")
@@ -237,7 +242,7 @@ def delete_task_attachment(
     att_type = data.get('attachment_type', 'TASK_ATTACHMENT')
     role_val = current_user.role.value if hasattr(current_user.role, 'value') else str(current_user.role)
     
-    if role_val == "FACULTY":
+    if role_val in ["FACULTY", "STUDENT", "STUDENT_REP", "TEACHER"]:
         if att_type == "HOD_REFERENCE" or data.get('uploaded_by_role') in ["HOD", "ADMIN"]:
             raise HTTPException(status_code=403, detail="Not authorized to delete HOD reference documents")
         if data.get('uploaded_by') != current_user.name:

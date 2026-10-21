@@ -16,6 +16,9 @@ class UserBase(BaseModel):
     avatar_url: Optional[str] = None
     phone: Optional[str] = None
     whatsapp_enabled: Optional[bool] = False
+    classroom: Optional[str] = None
+    section: Optional[str] = None
+    semester: Optional[str] = None
 
 class UserCreate(UserBase):
     password: str
@@ -30,6 +33,7 @@ class UserResponse(UserBase):
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str
+    account_type: str
 
 class LoginResponse(BaseModel):
     access_token: str
@@ -191,26 +195,8 @@ class EventUpdate(BaseModel):
     notes: Optional[str] = None
     send_whatsapp_reminder: Optional[bool] = None
     reminder_timing: Optional[str] = None
-    is_institutional: Optional[bool] = None
-    is_institutional_calendar: Optional[bool] = None
-    is_academic_calendar: Optional[bool] = None
-    department_id: Optional[str] = None
-    teaching_learning_notes: Optional[str] = None
-    academic_year: Optional[str] = None
-    semester: Optional[str] = None
-    approved_by: Optional[str] = None
-    approved_by_name: Optional[str] = None
-    published_at: Optional[str] = None
-    source: Optional[str] = None
+    reschedule_reason: Optional[str] = None
 
-class EventResponse(EventCreate):
-    id: str
-    creator_id: Optional[str] = "admin"
-    created_at: Optional[str] = None
-    updated_at: Optional[str] = None
-
-    class Config:
-        from_attributes = True
 
 # Institutional Academic Calendar Schemas
 class InstitutionalEventItem(BaseModel):
@@ -260,7 +246,55 @@ class AICalendarQueryResponse(BaseModel):
     answer: str
     sources_count: int = 0
 
-# Task Schemas & Request Management
+class EventResponse(EventCreate):
+    id: str
+    creator_id: Optional[str] = "admin"
+    creator_name: Optional[str] = None
+    creator_role: Optional[str] = None
+    department_id: Optional[str] = None
+    approval_id: Optional[str] = None
+    approver_id: Optional[str] = None
+    requires_approval: Optional[bool] = None
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+# Task Schemas
+class TaskActivityBase(BaseModel):
+    event_type: str
+    description: Optional[str] = None
+    previous_value: Optional[str] = None
+    new_value: Optional[str] = None
+    document_reference: Optional[str] = None
+
+class TaskActivityCreate(TaskActivityBase):
+    task_id: str
+    user_id: str
+    user_name: str
+
+class TaskActivityResponse(TaskActivityCreate):
+    id: str
+    timestamp: str
+
+class WorkLogBase(BaseModel):
+    time_spent: str
+    progress: str
+    notes: str
+    document_reference: Optional[str] = None
+
+class WorkLogCreate(WorkLogBase):
+    pass
+
+class WorkLogResponse(WorkLogBase):
+    id: str
+    task_id: str
+    user_id: str
+    user_name: str
+    timestamp: str
+
+
 class RequestCommentBase(BaseModel):
     content: str
 
@@ -431,6 +465,12 @@ class TaskCreate(BaseModel):
     priority: str = "High"
     status: Optional[str] = "Pending"
     progress: Optional[str] = "0%"
+    verified_progress: Optional[str] = "0%"
+    reported_progress: Optional[str] = "0%"
+    verification_status: Optional[str] = "APPROVED"
+    verified_by: Optional[str] = None
+    verified_at: Optional[str] = None
+    rejection_reason: Optional[str] = None
     description: Optional[str] = None
     category: Optional[str] = "General"
     start_date: Optional[str] = None
@@ -438,6 +478,9 @@ class TaskCreate(BaseModel):
     estimated_effort: Optional[str] = None
     reminder: Optional[str] = None
     require_approval: Optional[bool] = False
+    creator_id: Optional[str] = None
+    creator_name: Optional[str] = None
+    creator_role: Optional[str] = None
     assigned_id: Optional[str] = None
     assignees: Optional[List[str]] = Field(default_factory=list)
     co_assignee_id: Optional[str] = None
@@ -446,7 +489,9 @@ class TaskCreate(BaseModel):
     subtasks: List[Subtask] = Field(default_factory=list)
     goal_id: Optional[str] = None
     department_id: Optional[str] = None
-    linked_request_id: Optional[str] = None
+    depends_on: Optional[List[str]] = Field(default_factory=list)
+    dependency_status: Optional[str] = "READY"
+    blocked_by: Optional[List[dict]] = Field(default_factory=list)
 
 class TaskUpdate(BaseModel):
     title: Optional[str] = None
@@ -455,6 +500,12 @@ class TaskUpdate(BaseModel):
     priority: Optional[str] = None
     status: Optional[str] = None
     progress: Optional[str] = None
+    reported_progress: Optional[str] = None
+    verified_progress: Optional[str] = None
+    verification_status: Optional[str] = None
+    verified_by: Optional[str] = None
+    verified_at: Optional[str] = None
+    rejection_reason: Optional[str] = None
     description: Optional[str] = None
     category: Optional[str] = None
     start_date: Optional[str] = None
@@ -470,7 +521,10 @@ class TaskUpdate(BaseModel):
     department_id: Optional[str] = None
     subtasks: Optional[List[Subtask]] = None
     goal_id: Optional[str] = None
-    linked_request_id: Optional[str] = None
+    reschedule_reason: Optional[str] = None
+    depends_on: Optional[List[str]] = None
+    dependency_status: Optional[str] = None
+    blocked_by: Optional[List[dict]] = None
 
 class TaskReviewRequest(BaseModel):
     decision: str
@@ -485,6 +539,7 @@ class TaskResponse(TaskCreate):
     risk_factors: Optional[List[str]] = Field(default_factory=list)
     comments: Optional[List[TaskCommentResponse]] = Field(default_factory=list)
     attachments: Optional[List[TaskAttachmentResponse]] = Field(default_factory=list)
+    blocks: Optional[List[dict]] = Field(default_factory=list)
 
     class Config:
         from_attributes = True
@@ -497,7 +552,11 @@ class ApprovalCreate(BaseModel):
     priority: str = "High"
     status: Optional[str] = "Pending"
     comments: Optional[str] = None
-    type: Optional[str] = "General"
+    event_id: Optional[str] = None
+    department_id: Optional[str] = None
+    requester_id: Optional[str] = None
+    approver_id: Optional[str] = None
+    item_type: Optional[str] = "EVENT"
 
 class ApprovalUpdate(BaseModel):
     status: Optional[str] = None
@@ -722,13 +781,15 @@ class WhatsAppOptInUpdate(BaseModel):
 class ReportBase(BaseModel):
     title: str
     description: str
+    reported_progress: Optional[str] = None
 
 class ReportCreate(ReportBase):
     attachments: Optional[List[TaskAttachmentResponse]] = Field(default_factory=list)
 
 class ReportUpdate(BaseModel):
-    status: Optional[str] = None
+    status: Optional[str] = None # APPROVED, PARTIALLY_APPROVED, REJECTED, REVISION_REQUIRED
     review_notes: Optional[str] = None
+    accepted_progress: Optional[str] = None # Required or used when approving or partially approving
 
 class ReportResponse(ReportBase):
     id: str
@@ -742,6 +803,8 @@ class ReportResponse(ReportBase):
     review_notes: Optional[str] = None
     reviewed_at: Optional[str] = None
     reviewed_by: Optional[str] = None
+    accepted_progress: Optional[str] = None
+    rejection_reason: Optional[str] = None
 
 # AI Checklist Schemas
 class AIChecklistRequest(BaseModel):

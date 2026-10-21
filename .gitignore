@@ -64,3 +64,4 @@ backend/firebase-credentials.json2
 
 # Uploaded files
 backend/uploads/
+backend/.env

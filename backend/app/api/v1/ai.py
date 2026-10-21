@@ -76,11 +76,11 @@ def get_ai_dashboard_summary(
     db: Client = Depends(get_db),
     current_user: User = Depends(get_current_active_user)
 ):
-    from app.api.v1.tasks import DEFAULT_TASKS
+    
     
     tasks_ref = db.collection('tasks')
     docs = list(tasks_ref.stream())
-    all_raw_tasks = [doc.to_dict() for doc in docs] if docs else DEFAULT_TASKS
+    all_raw_tasks = [doc.to_dict() for doc in docs]
     
     # Precompute faculty workload
     workload_map = {}
@@ -260,7 +260,7 @@ DEFAULT_EVENTS = [
 ]
 
 def get_active_project_context(db: Client, current_user: User):
-    from app.api.v1.tasks import DEFAULT_TASKS
+    
     from app.api.v1.approvals import DEFAULT_APPROVALS
 
     server_today = datetime.utcnow().date()
@@ -273,10 +273,10 @@ def get_active_project_context(db: Client, current_user: User):
     try:
         tasks_ref = db.collection('tasks')
         docs = list(tasks_ref.stream())
-        raw_tasks = [doc.to_dict() for doc in docs] if docs else DEFAULT_TASKS
+        raw_tasks = [doc.to_dict() for doc in docs]
     except Exception as e:
         logger.warning(f"Error streaming tasks collection: {e}")
-        raw_tasks = DEFAULT_TASKS
+        raw_tasks = []
 
     workload_map = {}
     for t in raw_tasks:

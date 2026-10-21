@@ -2,6 +2,7 @@ import os
 import re
 import json
 import urllib.request
+from app.services.audit_service import record_audit_log
 from typing import List, Optional, Dict, Any
 from datetime import datetime
 import uuid
@@ -355,31 +356,67 @@ def normalize_event_dates(data: Dict[str, Any]) -> Dict[str, Any]:
         data["participant_names"] = []
     return data
 
+def find_department_hod(db: Client, department_id: Optional[str]) -> Optional[User]:
+    """Finds the HOD user for a given department."""
+    if not department_id:
+        return None
+    # Check users with role HOD in this department
+    users_ref = db.collection('users')
+    hod_query = users_ref.where('department_id', '==', department_id).where('role', '==', RoleEnum.HOD.value).stream()
+    hod_list = list(hod_query)
+    if hod_list:
+        return User(**hod_list[0].to_dict())
+    
+    # Alternatively check department doc hod_id
+    dept_doc = db.collection('departments').document(department_id).get()
+    if dept_doc.exists:
+        hod_id = dept_doc.to_dict().get('hod_id')
+        if hod_id:
+            u_doc = users_ref.document(hod_id).get()
+            if u_doc.exists:
+                return User(**u_doc.to_dict())
+    return None
+
 @router.get("/", response_model=List[EventResponse])
 def get_events(
     faculty_id: Optional[str] = Query(None),
     category: Optional[str] = Query(None),
-    department_id: Optional[str] = Query(None),
+    status_filter: Optional[str] = Query(None, alias="status"),
     db: Client = Depends(get_db),
     current_user: User = Depends(get_current_active_user)
 ):
     """
-    Retrieve real department events from database. Returns empty list if no events exist.
+    Retrieve events from database with department and role scoping.
+    HOD/Admin sees all department events including PENDING.
+    Teachers see approved/upcoming events + their own pending events.
     """
     events_ref = db.collection('events')
     docs = list(events_ref.stream())
     events = []
     
+    is_admin_or_hod = current_user.role in [RoleEnum.ADMIN, RoleEnum.HOD]
+    
     for doc in docs:
         evt = doc.to_dict()
         evt = normalize_event_dates(evt)
         
-        # Optional department filter
-        if department_id:
-            evt_dept = evt.get("department_id")
-            if evt_dept and evt_dept.lower() != department_id.lower():
+        # Department scoping if present
+        evt_dept = evt.get("department_id")
+        if evt_dept and current_user.department_id and evt_dept != current_user.department_id:
+            continue
+        
+        evt_status = (evt.get("status") or "UPCOMING").upper()
+        evt_creator = evt.get("creator_id")
+        
+        # Visibility rule:
+        # If event is PENDING or REJECTED, only HOD/Admin or creator can see it
+        # Students should NEVER see PENDING or REJECTED events
+        if evt_status in ["PENDING", "REJECTED"]:
+            if current_user.role in [RoleEnum.STUDENT, RoleEnum.STUDENT_REP]:
                 continue
-
+            if not is_admin_or_hod and evt_creator != current_user.id:
+                continue
+        
         # Optional faculty filter
         if faculty_id:
             participants = evt.get("participant_ids") or []
@@ -387,7 +424,6 @@ def get_events(
             person = evt.get("person") or ""
             names = evt.get("participant_names") or []
             
-            # Match by ID or Name
             matches = (
                 faculty_id in participants or 
                 faculty_id == organizer or 
@@ -401,6 +437,11 @@ def get_events(
         if category and category != "All":
             evt_cat = (evt.get("category") or evt.get("type") or "").lower()
             if evt_cat != category.lower():
+                continue
+
+        # Optional status filter
+        if status_filter and status_filter != "All":
+            if evt_status != status_filter.upper():
                 continue
 
         events.append(evt)
@@ -754,6 +795,10 @@ def check_conflicts(
         # Ignore self when updating existing activity
         if payload.event_id and evt_id == payload.event_id:
             continue
+        
+        # Don't conflict with rejected events
+        if (evt.get("status") or "").upper() == "REJECTED":
+            continue
 
         evt_start = parse_iso_or_parts(evt.get("start_date") or evt.get("date"), evt.get("start_time"))
         evt_end = parse_iso_or_parts(evt.get("end_date") or evt.get("date"), evt.get("end_time"))
@@ -802,19 +847,86 @@ def check_conflicts(
 def create_event(
     event: EventCreate,
     db: Client = Depends(get_db),
-    current_user: User = Depends(check_role([RoleEnum.ADMIN, RoleEnum.HOD]))
+    current_user: User = Depends(get_current_active_user)
 ):
     """
-    Create a new department activity with validation, in-app notifications, and WhatsApp reminder setup.
+    Create a new activity.
+    If created by Teacher/Faculty: Saved with status PENDING, creates an Approval request for the department HOD, and triggers notification.
+    If created by HOD/Admin: Saved with status UPCOMING/APPROVED immediately, notifies participants and sends WhatsApp if enabled.
     """
     event_id = f"evt_{uuid.uuid4().hex[:10]}"
     db_event = event.dict()
     db_event = normalize_event_dates(db_event)
     db_event['id'] = event_id
     db_event['creator_id'] = current_user.id
+    db_event['creator_name'] = current_user.name
+    db_event['creator_role'] = current_user.role.value if hasattr(current_user.role, 'value') else str(current_user.role)
+    db_event['department_id'] = current_user.department_id
     db_event['created_at'] = datetime.utcnow().isoformat()
     db_event['updated_at'] = datetime.utcnow().isoformat()
 
+    is_admin_or_hod = current_user.role in [RoleEnum.ADMIN, RoleEnum.HOD]
+
+    if not is_admin_or_hod:
+        # Teacher workflow: Requires HOD Approval
+        db_event['status'] = "PENDING"
+        db_event['requires_approval'] = True
+
+        # Find department HOD
+        hod_user = find_department_hod(db, current_user.department_id)
+        if not hod_user:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Your department does not have an assigned HOD to approve this event."
+            )
+
+        # Create linked Approval request record
+        approval_id = f"app_evt_{uuid.uuid4().hex[:10]}"
+        approval_record = {
+            "id": approval_id,
+            "title": f"Event Approval: {db_event['title']}",
+            "requested": current_user.name,
+            "assigned": hod_user.name,
+            "requester_id": current_user.id,
+            "approver_id": hod_user.id,
+            "department_id": current_user.department_id,
+            "event_id": event_id,
+            "item_type": "EVENT",
+            "priority": db_event.get("priority", "Medium"),
+            "status": "Pending",
+            "created_at": datetime.utcnow().isoformat(),
+            "reviewed_at": None,
+            "comments": db_event.get("description")
+        }
+
+        db_event['approval_id'] = approval_id
+        db_event['approver_id'] = hod_user.id
+
+        # Persist both atomically
+        db.collection('events').document(event_id).set(db_event)
+        db.collection('approvals').document(approval_id).set(approval_record)
+
+        # Notify HOD
+        try:
+            trigger_notification(
+                db=db,
+                user_id=hod_user.id,
+                notif_type="Approval",
+                title=f"New Event Approval Request: {db_event['title']}",
+                message=f"{current_user.name} submitted an event '{db_event['title']}' on {db_event['start_date']} requiring your approval.",
+                target_route="/approvals",
+                priority=db_event.get("priority", "High"),
+                icon="📋"
+            )
+        except Exception as e:
+            logger.error(f"Failed to notify HOD {hod_user.id}: {e}")
+
+        logger.info(f"Teacher {current_user.id} submitted event {event_id} for HOD {hod_user.id} approval.")
+        return db_event
+
+    # HOD/Admin workflow: Directly approved/published
+    db_event['status'] = "UPCOMING"
+    db_event['requires_approval'] = False
     db.collection('events').document(event_id).set(db_event)
     logger.info(f"Created department activity: {event_id} - {db_event['title']}")
 
@@ -876,6 +988,13 @@ def get_event(
     if not doc.exists:
         raise HTTPException(status_code=404, detail="Activity not found")
     data = doc.to_dict()
+    
+    # Scoping check
+    is_admin_or_hod = current_user.role in [RoleEnum.ADMIN, RoleEnum.HOD]
+    if (data.get("status") or "").upper() == "PENDING":
+        if not is_admin_or_hod and data.get("creator_id") != current_user.id:
+            raise HTTPException(status_code=403, detail="Not authorized to view pending event")
+            
     return normalize_event_dates(data)
 
 @router.put("/{event_id}", response_model=EventResponse)
@@ -885,25 +1004,42 @@ def update_event(
     db: Client = Depends(get_db),
     current_user: User = Depends(get_current_active_user)
 ):
-    """
-    Update an activity (including drag-and-drop and resize). Enforces HOD/Admin permission.
-    """
-    # Verify permission
-    is_admin_or_hod = current_user.role in [RoleEnum.ADMIN, RoleEnum.HOD]
-    if not is_admin_or_hod:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only HOD or Administrator can modify department activities."
-        )
-
     doc_ref = db.collection('events').document(event_id)
     doc = doc_ref.get()
     if not doc.exists:
         raise HTTPException(status_code=404, detail="Activity not found")
 
     old_data = doc.to_dict()
+    creator_id = old_data.get("creator_id")
+    dept_id = old_data.get("department_id")
+    is_owner = (creator_id == current_user.id)
+    is_admin = (current_user.role == RoleEnum.ADMIN)
+    is_hod = (current_user.role == RoleEnum.HOD)
+    
+    # Verify department scope for HOD
+    if is_hod and dept_id and current_user.department_id and dept_id != current_user.department_id:
+        raise HTTPException(status_code=403, detail="HOD can only modify activities within their own department.")
+
+    if not is_owner and not is_admin and not is_hod:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not authorized to edit or reschedule this activity."
+        )
+
     update_data = {k: v for k, v in event_update.dict(exclude_unset=True).items() if v is not None}
     update_data["updated_at"] = datetime.utcnow().isoformat()
+
+    # Prevent modification of creator_id to gain control over another user's item
+    if "creator_id" in update_data:
+        update_data.pop("creator_id")
+    if "creator_name" in update_data:
+        update_data.pop("creator_name")
+
+    # Non-admin/HOD cannot self-approve a pending or re-submitted event
+    current_status = (old_data.get("status") or "UPCOMING").upper()
+    if not is_admin and not is_hod and "status" in update_data:
+        if update_data["status"].upper() not in ["PENDING"]:
+            raise HTTPException(status_code=403, detail="Cannot alter approval status directly.")
 
     # Sync legacy date field if start_date changed
     if "start_date" in update_data and "date" not in update_data:
@@ -911,50 +1047,86 @@ def update_event(
     elif "date" in update_data and "start_date" not in update_data:
         update_data["start_date"] = update_data["date"]
 
+    old_start = old_data.get("start_date") or old_data.get("date")
+    new_start = update_data.get("start_date") or update_data.get("date")
+    old_end = old_data.get("end_date") or old_start
+
+    # Check date shifting (Rule 3: Preserve Automatic Deadline / End Date Shifting)
+    shifted_end = old_end
+    if old_start and new_start and old_start[:10] != new_start[:10]:
+        try:
+            d_old = datetime.fromisoformat(old_start[:10])
+            d_new = datetime.fromisoformat(new_start[:10])
+            delta = d_new - d_old
+            if "end_date" not in update_data and old_end:
+                if "T" in old_end:
+                    shifted_end = (datetime.fromisoformat(old_end.replace("Z", "")) + delta).isoformat()
+                else:
+                    shifted_end = (datetime.strptime(old_end[:10], "%Y-%m-%d") + delta).strftime("%Y-%m-%d")
+                update_data["end_date"] = shifted_end
+        except Exception as e:
+            logger.error(f"Error shifting event end date: {e}")
+
+    # Workflow restriction for approved event rescheduled by non-HOD/Admin creator:
+    # Requires re-approval if moved to a different date
+    if is_owner and not is_admin and not is_hod:
+        if current_status not in ["PENDING", "DRAFT"] and old_start and new_start and old_start[:10] != new_start[:10]:
+            update_data["status"] = "PENDING"
+            update_data["requires_approval"] = True
+            
+            # Find HOD and create/update approval record
+            hod_user = find_department_hod(db, dept_id or current_user.department_id)
+            if hod_user:
+                approval_id = old_data.get("approval_id") or f"app_evt_{uuid.uuid4().hex[:10]}"
+                db.collection('approvals').document(approval_id).set({
+                    "id": approval_id,
+                    "title": f"Rescheduled Event Approval: {update_data.get('title', old_data.get('title'))}",
+                    "requested": current_user.name,
+                    "assigned": hod_user.name,
+                    "requester_id": current_user.id,
+                    "approver_id": hod_user.id,
+                    "department_id": dept_id or current_user.department_id,
+                    "event_id": event_id,
+                    "item_type": "EVENT",
+                    "priority": update_data.get("priority", old_data.get("priority", "Medium")),
+                    "status": "Pending",
+                    "created_at": datetime.utcnow().isoformat(),
+                    "reviewed_at": None,
+                    "comments": f"Rescheduled from {old_start} to {new_start}. Reason: {update_data.get('reschedule_reason', 'Not provided')}"
+                })
+                update_data["approval_id"] = approval_id
+                update_data["approver_id"] = hod_user.id
+
     if "category" in update_data and "type" not in update_data:
         update_data["type"] = update_data["category"]
     elif "type" in update_data and "category" not in update_data:
         update_data["category"] = update_data["type"]
 
+    reschedule_reason = update_data.pop("reschedule_reason", None)
+
     doc_ref.update(update_data)
     updated_doc = doc_ref.get().to_dict()
     normalized = normalize_event_dates(updated_doc)
 
-    # Track version history for institutional events
-    if old_data.get("is_institutional"):
-        changed_fields = []
-        prev_vals = []
-        upd_vals = []
-        for k, new_v in update_data.items():
-            if k in ["updated_at", "date", "type"]:
-                continue
-            old_v = old_data.get(k)
-            if old_v != new_v:
-                changed_fields.append(k)
-                prev_vals.append(f"{k}: {old_v}")
-                upd_vals.append(f"{k}: {new_v}")
-        if changed_fields:
-            hist_id = f"hist_{uuid.uuid4().hex[:10]}"
-            try:
-                db.collection('calendar_history').document(hist_id).set({
-                    "id": hist_id,
-                    "event_id": event_id,
-                    "event_title": updated_doc.get("title", old_data.get("title", "Institutional Activity")),
-                    "action_type": "UPDATE",
-                    "field_changed": ", ".join(changed_fields),
-                    "previous_value": "; ".join(prev_vals),
-                    "updated_value": "; ".join(upd_vals),
-                    "modified_by": current_user.name,
-                    "modified_by_role": current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role),
-                    "modified_at": datetime.utcnow().isoformat()
-                })
-            except Exception as e:
-                logger.error(f"Failed to log calendar history in events.py: {e}")
-
-    # Check if rescheduled to notify participants
-    date_changed = (
-        ("start_date" in update_data and update_data["start_date"] != old_data.get("start_date")) or
-        ("start_time" in update_data and update_data["start_time"] != old_data.get("start_time"))
+    # Record Audit Trail
+    date_changed = (old_start and new_start and old_start[:10] != new_start[:10])
+    record_audit_log(
+        db=db,
+        item_type="EVENT",
+        item_id=event_id,
+        action="RESCHEDULED" if date_changed else "EDITED",
+        performed_by_id=current_user.id,
+        performed_by_name=current_user.name,
+        performed_by_role=str(current_user.role.value if hasattr(current_user.role, 'value') else current_user.role),
+        creator_id=creator_id,
+        creator_name=old_data.get("creator_name"),
+        previous_start=old_start,
+        new_start=new_start or old_start,
+        previous_deadline=old_end,
+        new_deadline=normalized.get("end_date"),
+        reason=reschedule_reason,
+        approval_status=normalized.get("status"),
+        approval_id=normalized.get("approval_id")
     )
 
     if date_changed:
@@ -966,27 +1138,11 @@ def update_event(
                     user_id=pid,
                     notif_type="Calendar",
                     title=f"Activity Rescheduled: {normalized['title']}",
-                    message=f"'{normalized['title']}' has been rescheduled to {normalized['start_date']} at {normalized['start_time']}.",
+                    message=f"'{normalized['title']}' has been rescheduled to {normalized['start_date']} at {normalized.get('start_time', '')}.",
                     target_route="/calendar",
                     priority=normalized.get("priority", "Medium"),
                     icon="⏰"
                 )
-                if normalized.get("send_whatsapp_reminder"):
-                    user_doc = db.collection('users').document(pid).get()
-                    if user_doc.exists:
-                        udata = user_doc.to_dict()
-                        if udata.get("whatsapp_enabled") and udata.get("phone"):
-                            msg = f"Activity rescheduled: '{normalized['title']}' has been rescheduled to {normalized['start_date']} at {normalized['start_time']}."
-                            WhatsAppService.send_and_record(
-                                db=db,
-                                sender_id=current_user.id,
-                                sender_name=current_user.name,
-                                recipient_id=pid,
-                                recipient_name=udata.get("name", "Faculty"),
-                                recipient_phone=udata.get("phone"),
-                                message=msg,
-                                message_type="activity_rescheduled"
-                            )
             except Exception as e:
                 logger.error(f"Notification error on activity reschedule: {e}")
 
@@ -996,10 +1152,10 @@ def update_event(
 def delete_event(
     event_id: str,
     db: Client = Depends(get_db),
-    current_user: User = Depends(check_role([RoleEnum.ADMIN, RoleEnum.HOD]))
+    current_user: User = Depends(get_current_active_user)
 ):
     """
-    Delete an activity and notify participants.
+    Delete an activity. Allowed for HOD/Admin, or Creator if PENDING.
     """
     doc_ref = db.collection('events').document(event_id)
     doc = doc_ref.get()
@@ -1007,62 +1163,39 @@ def delete_event(
         raise HTTPException(status_code=404, detail="Activity not found")
 
     data = doc.to_dict()
+    is_admin_or_hod = current_user.role in [RoleEnum.ADMIN, RoleEnum.HOD]
+    is_creator_pending = (data.get("creator_id") == current_user.id and (data.get("status") or "").upper() == "PENDING")
+
+    if not is_admin_or_hod and not is_creator_pending:
+        raise HTTPException(status_code=403, detail="Not authorized to delete this activity.")
+
     title = data.get("title", "Department Activity")
     start_date = data.get("start_date") or data.get("date") or "scheduled date"
     participants = data.get("participant_ids") or []
 
+    # Clean up associated approval record if pending
+    approval_id = data.get("approval_id")
+    if approval_id:
+        db.collection('approvals').document(approval_id).delete()
+
     doc_ref.delete()
     logger.info(f"Deleted department activity: {event_id}")
 
-    # Track deletion in Version History if institutional
-    if data.get("is_institutional"):
-        hist_id = f"hist_{uuid.uuid4().hex[:10]}"
-        try:
-            db.collection('calendar_history').document(hist_id).set({
-                "id": hist_id,
-                "event_id": event_id,
-                "event_title": title,
-                "action_type": "DELETE",
-                "field_changed": "status",
-                "previous_value": f"Scheduled on {start_date} ({data.get('category')})",
-                "updated_value": "Deleted from Official Institutional Calendar",
-                "modified_by": current_user.name,
-                "modified_by_role": current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role),
-                "modified_at": datetime.utcnow().isoformat()
-            })
-        except Exception as e:
-            logger.error(f"Failed to record calendar deletion history: {e}")
-
-    # Notify participants of cancellation
-    for pid in participants:
-        try:
-            trigger_notification(
-                db=db,
-                user_id=pid,
-                notif_type="Calendar",
-                title=f"Activity Cancelled: {title}",
-                message=f"Activity '{title}' scheduled for {start_date} has been cancelled.",
-                target_route="/calendar",
-                priority="Medium",
-                icon="❌"
-            )
-            if data.get("send_whatsapp_reminder"):
-                user_doc = db.collection('users').document(pid).get()
-                if user_doc.exists:
-                    udata = user_doc.to_dict()
-                    if udata.get("whatsapp_enabled") and udata.get("phone"):
-                        msg = f"Activity cancelled: '{title}' scheduled for {start_date} has been cancelled."
-                        WhatsAppService.send_and_record(
-                            db=db,
-                            sender_id=current_user.id,
-                            sender_name=current_user.name,
-                            recipient_id=pid,
-                            recipient_name=udata.get("name", "Faculty"),
-                            recipient_phone=udata.get("phone"),
-                            message=msg,
-                            message_type="activity_cancelled"
-                        )
-        except Exception as e:
-            logger.error(f"Notification error on activity cancellation: {e}")
+    # Notify participants if it was an active event
+    if (data.get("status") or "").upper() != "PENDING":
+        for pid in participants:
+            try:
+                trigger_notification(
+                    db=db,
+                    user_id=pid,
+                    notif_type="Calendar",
+                    title=f"Activity Cancelled: {title}",
+                    message=f"Activity '{title}' scheduled for {start_date} has been cancelled.",
+                    target_route="/calendar",
+                    priority="Medium",
+                    icon="❌"
+                )
+            except Exception as e:
+                logger.error(f"Notification error on activity cancellation: {e}")
 
     return None

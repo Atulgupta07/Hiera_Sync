@@ -29,14 +29,14 @@ export default function Sidebar() {
         path: "/dashboard",
         icon: <FaHome className="w-4 h-4" />,
         badge: null,
-        roles: ["ADMIN", "HOD", "FACULTY"]
+        roles: ["ADMIN", "HOD", "FACULTY", "STUDENT", "STUDENT_REP"]
       },
       {
         name: "AI Assistant",
         path: "/ai",
         icon: <FaRobot className="w-4 h-4" />,
         badge: "AI",
-        roles: ["ADMIN", "HOD", "FACULTY"]
+        roles: ["ADMIN", "HOD", "FACULTY", "STUDENT", "STUDENT_REP"]
       },
       {
         name: "Employees",
@@ -46,11 +46,11 @@ export default function Sidebar() {
         roles: ["ADMIN", "HOD"]
       },
       {
-        name: isHodOrAdmin ? "Tasks" : "My Tasks",
+        name: isHodOrAdmin ? "Tasks" : (user.role === "STUDENT" || user.role === "STUDENT_REP" ? "Classroom Tasks" : "My Tasks"),
         path: "/tasks",
         icon: <FaTasks className="w-4 h-4" />,
         badge: null,
-        roles: ["ADMIN", "HOD", "FACULTY"]
+        roles: ["ADMIN", "HOD", "FACULTY", "STUDENT", "STUDENT_REP"]
       },
       {
         name: isHodOrAdmin ? "Incoming Requests" : "Request Task",
@@ -71,14 +71,14 @@ export default function Sidebar() {
         path: "/notifications",
         icon: <FaBell className="w-4 h-4" />,
         badge: unreadCount > 0 ? `${unreadCount}` : null,
-        roles: ["ADMIN", "HOD", "FACULTY"]
+        roles: ["ADMIN", "HOD", "FACULTY", "STUDENT", "STUDENT_REP"]
       },
       {
         name: "Calendar",
         path: "/calendar",
         icon: <FaCalendarAlt className="w-4 h-4" />,
         badge: null,
-        roles: ["ADMIN", "HOD", "FACULTY"]
+        roles: ["ADMIN", "HOD", "FACULTY", "STUDENT", "STUDENT_REP"]
       },
       {
         name: "Approvals",
@@ -99,7 +99,7 @@ export default function Sidebar() {
         path: "/settings",
         icon: <FaCog className="w-4 h-4" />,
         badge: null,
-        roles: ["ADMIN", "HOD", "FACULTY"]
+        roles: ["ADMIN", "HOD", "FACULTY", "STUDENT", "STUDENT_REP"]
       }
     ];
 
@@ -124,18 +124,18 @@ export default function Sidebar() {
   }
 
   return (
-    <aside className="w-72 min-h-screen bg-[#17151F] text-[#D4D4D8] p-6 flex flex-col justify-between shadow-2xl border-r border-[#262335] shrink-0 font-sans">
+    <aside className="w-64 min-h-screen bg-[#0F172A] text-[#94A3B8] p-5 flex flex-col justify-between shadow-xl border-r border-[#1E293B] shrink-0 font-sans">
       <div>
         {/* Brand Header */}
-        <div className="flex items-center gap-3.5 mb-8 pb-6 border-b border-[#262335]">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-[#6D28D9] to-[#9333EA] p-0.5 shadow-lg shadow-[#6D28D9]/25">
-            <div className="w-full h-full bg-[#17151F] rounded-[10px] flex items-center justify-center">
-              <Sparkles className="w-5 h-5 text-[#C4B5FD]" />
+        <div className="flex items-center gap-3.5 mb-8 pb-6 border-b border-[#1E293B]">
+          <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-[#4338CA] to-[#6366F1] p-0.5 shadow-lg shadow-[#4338CA]/25">
+            <div className="w-full h-full bg-[#0F172A] rounded-[10px] flex items-center justify-center">
+              <Sparkles className="w-5 h-5 text-[#818CF8]" />
             </div>
           </div>
           <div>
             <h1 className="text-lg font-bold text-white tracking-wider">
-              HIÉRASYNC <span className="text-[#A78BFA] font-black">AI</span>
+              HIÉRASYNC <span className="text-[#818CF8] font-black">AI</span>
             </h1>
             <p className="text-[11px] text-[#A1A1AA] font-medium tracking-wide">AIML Department Portal</p>
           </div>
@@ -151,8 +151,8 @@ export default function Sidebar() {
                   className={({ isActive }) =>
                     `flex items-center justify-between px-3.5 py-2.5 rounded-xl font-medium text-sm transition-all duration-200 ${
                       isActive
-                        ? "bg-[#6D28D9] text-white shadow-md shadow-[#6D28D9]/30 font-semibold"
-                        : "text-[#A1A1AA] hover:bg-[#232030] hover:text-white"
+                        ? "bg-[#4338CA] text-white shadow-sm font-semibold"
+                        : "text-[#94A3B8] hover:bg-[#1E293B] hover:text-white"
                     }`
                   }
                 >
@@ -162,7 +162,7 @@ export default function Sidebar() {
                   </div>
 
                   {item.badge && (
-                    <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-[#242033] text-[#C4B5FD] border border-[#38334E]">
+                    <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-[#242033] text-[#818CF8] border border-[#38334E]">
                       {item.badge}
                     </span>
                   )}
@@ -174,7 +174,7 @@ export default function Sidebar() {
       </div>
 
       {/* Footer Info */}
-      <div className="pt-5 border-t border-[#262335] text-xs text-[#71717A]">
+      <div className="pt-5 border-t border-[#1E293B] text-xs text-[#64748B]">
         <p className="font-semibold text-[#A1A1AA]">SBJIT Nagpur • AIML</p>
         <p className="mt-0.5 text-[11px]">System v2.4 • Active Session</p>
       </div>

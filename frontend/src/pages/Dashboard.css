@@ -6,40 +6,40 @@
 
 :root {
   /* Surface & Canvas Tokens */
-  --hs-bg-page: #d3c8cd;
-  --hs-bg-card: #fef8f8;
-  --hs-bg-card-subtle: #e0c3d7;
-  --hs-bg-card-hover: #F8F8F7;
+  --hs-bg-page: #F8FAFC;
+  --hs-bg-card: #FFFFFF;
+  --hs-bg-card-subtle: #F8FAFC;
+  --hs-bg-card-hover: #F1F5F9;
 
-  /* Primary Brand (Deep Plum / Violet) */
-  --hs-plum: #6D28D9;
-  --hs-plum-hover: #5B21B6;
-  --hs-plum-light: #ccc9dd;
-  --hs-plum-border: #f1f0f4;
-  --hs-plum-text: #b31d24;
+  /* Primary Brand (Deep Indigo) */
+  --hs-plum: #4338CA;
+  --hs-plum-hover: #3730A3;
+  --hs-plum-light: #EEF2FF;
+  --hs-plum-border: #C7D2FE;
+  --hs-plum-text: #4338CA;
 
   /* Secondary Accent (Emerald / Success / Verified) */
-  --hs-emerald: #3a36f4;
-  --hs-emerald-light: #1db26c;
-  --hs-emerald-border: #3da517;
+  --hs-emerald: #059669;
+  --hs-emerald-light: #ECFDF5;
+  --hs-emerald-border: #A7F3D0;
   --hs-emerald-text: #065F46;
 
   /* Warm Accent (Amber / Pending Tasks / Attention) */
-  --hs-amber: #06d969;
+  --hs-amber: #D97706;
   --hs-amber-light: #FFFBEB;
-  --hs-amber-border: #442ec3;
+  --hs-amber-border: #FDE68A;
   --hs-amber-text: #92400E;
 
   /* Alert Accent (Rose / Approvals / Review Alerts) */
-  --hs-rose: #E11D48;
-  --hs-rose-light: #FFF1F2;
+  --hs-rose: #DC2626;
+  --hs-rose-light: #FEF2F2;
   --hs-rose-border: #FECDD3;
-  --hs-rose-text: #9F1239;
+  --hs-rose-text: #991B1B;
 
-  /* Typography Colors (Crisp Dark Text) */
-  --hs-text-primary: #171717;
-  --hs-text-secondary: #525252;
-  --hs-text-muted: #737373;
+  /* Typography Colors (Crisp Slate Dark Text) */
+  --hs-text-primary: #0F172A;
+  --hs-text-secondary: #475569;
+  --hs-text-muted: #64748B;
   --hs-text-inverse: #FFFFFF;
 
   /* Borders */
