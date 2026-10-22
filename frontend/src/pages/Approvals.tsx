@@ -2,52 +2,64 @@ import { useState, useEffect } from "react";
 import { approvalsApi, aiApi } from "../api";
 import { ApprovalResponse } from "../types";
 import { useAuth } from "../contexts/AuthContext";
-import { 
-  CheckCircle2, 
-  XCircle, 
-  Clock, 
-  AlertCircle, 
-  Filter, 
-  Sparkles, 
-  Calendar, 
-  User, 
+import {
+  CheckCircle2,
+  XCircle,
+  Clock,
+  User,
+  Calendar,
+  Sparkles,
   Building2,
-  FileCheck
+  FileCheck,
+  ShieldAlert,
+  Scale
 } from "lucide-react";
 
 export default function Approvals() {
   const { user } = useAuth();
   const [approvals, setApprovals] = useState<ApprovalResponse[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [aiInsight, setAiInsight] = useState(
-    "AI recommends reviewing high priority event and budget approvals first to keep academic schedules on track."
-  );
   const [filter, setFilter] = useState<"ALL" | "PENDING" | "APPROVED" | "REJECTED">("ALL");
   const [processingId, setProcessingId] = useState<string | null>(null);
-  const [rejectModalId, setRejectModalId] = useState<string | null>(null);
   const [rejectionReason, setRejectionReason] = useState("");
+  const [rejectModalId, setRejectModalId] = useState<string | null>(null);
+  
+  // Admin Override Modal State
+  const [overrideModalItem, setOverrideModalItem] = useState<{ id: string; decision: 'APPROVE' | 'REJECT'; title: string } | null>(null);
+  const [overrideReason, setOverrideReason] = useState("");
+
+  const [aiInsight, setAiInsight] = useState<string>(
+    "HiéraSync AI monitors faculty workflow and approval queues to avoid administrative delays."
+  );
 
   const isHodOrAdmin = user?.role === "HOD" || user?.role === "ADMIN";
+  const isAdmin = user?.role === "ADMIN";
 
   useEffect(() => {
     fetchApprovals();
-
-    aiApi.getApprovalSuggestions().then((res) => {
-      if (res && res.message) setAiInsight(res.message);
-    }).catch(() => {});
+    fetchAIInsight();
   }, []);
 
   const fetchApprovals = async () => {
     try {
       setLoading(true);
-      setError("");
       const data = await approvalsApi.getAll();
-      setApprovals(data);
+      setApprovals(data || []);
     } catch (err: any) {
-      setError(err.message || "Failed to load approval requests");
+      console.error("Failed to load approvals", err);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const fetchAIInsight = async () => {
+    try {
+      const summary = await aiApi.getDashboardSummary();
+      if (summary?.risk_summary) {
+        setAiInsight(summary.risk_summary);
+      }
+    } catch {
+      // Gracefully retain default insight
     }
   };
 
@@ -86,6 +98,29 @@ export default function Approvals() {
     }
   };
 
+  const handleAdminOverrideConfirm = async () => {
+    if (!overrideModalItem || !overrideReason.trim()) {
+      alert("A non-empty justification reason is required for an Administrator Override.");
+      return;
+    }
+    try {
+      setProcessingId(overrideModalItem.id);
+      const updated = await approvalsApi.override(overrideModalItem.id, {
+        decision: overrideModalItem.decision,
+        reason: overrideReason.trim()
+      });
+      setApprovals((prev) =>
+        prev.map((a) => (a.id === overrideModalItem.id ? { ...a, status: updated.status || (overrideModalItem.decision === 'APPROVE' ? "Approved" : "Rejected"), reviewed_at: updated.reviewed_at } : a))
+      );
+      setOverrideModalItem(null);
+      setOverrideReason("");
+    } catch (err: any) {
+      alert("Admin override failed: " + (err.message || "Unknown error"));
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
   const filteredApprovals = approvals.filter((item) => {
     const s = (item.status || "Pending").toUpperCase();
     if (filter === "PENDING") return s === "PENDING";
@@ -107,58 +142,38 @@ export default function Approvals() {
             <Building2 className="w-4 h-4" /> SBJIT NAGPUR • DEPARTMENT APPROVAL PIPELINE
           </div>
           <h1 className="text-3xl font-extrabold text-slate-800">
-            {isHodOrAdmin ? "Department Approvals & Sign-Offs" : "My Submitted Approvals"}
+            {isAdmin ? "Institutional Governance & Approval Pipeline" : isHodOrAdmin ? "Department Approvals & Sign-Offs" : "My Submitted Approvals"}
           </h1>
-          <p className="text-slate-500 mt-1 text-sm">
-            {isHodOrAdmin
-              ? "Review, verify, and approve academic events, lab requisitions, and faculty proposals."
-              : "Track the review status of your submitted activities and requests."}
+          <p className="text-xs text-slate-500 mt-1">
+            {isAdmin
+              ? "Institution-wide monitoring: Routine approvals belong to designated HODs. Administrator intervention available via audited override."
+              : isHodOrAdmin
+              ? "Review routine department event requests, resource allocations, and student submissions."
+              : "Track the real-time review status and feedback of your academic submissions."}
           </p>
         </div>
-
-        {/* METRICS */}
-        <div className="flex gap-3 mt-4 md:mt-0">
-          <div className="bg-white border border-slate-200 px-4 py-2.5 rounded-xl shadow-sm flex items-center gap-3">
-            <Clock className="w-5 h-5 text-amber-500" />
-            <div>
-              <div className="text-xs text-slate-400 font-medium">Pending Review</div>
-              <div className="text-lg font-bold text-slate-800">{pendingCount}</div>
-            </div>
+        {isAdmin && (
+          <div className="mt-4 md:mt-0 flex items-center gap-2 bg-indigo-50 border border-indigo-200 px-3.5 py-2 rounded-xl text-xs font-bold text-indigo-800">
+            <Scale className="w-4 h-4 text-indigo-600" />
+            <span>Administrator Governance Oversight Active</span>
           </div>
-          <div className="bg-white border border-slate-200 px-4 py-2.5 rounded-xl shadow-sm flex items-center gap-3">
-            <CheckCircle2 className="w-5 h-5 text-emerald-500" />
-            <div>
-              <div className="text-xs text-slate-400 font-medium">Approved</div>
-              <div className="text-lg font-bold text-slate-800">{approvedCount}</div>
-            </div>
-          </div>
-        </div>
+        )}
       </div>
 
-      {/* ERROR */}
-      {error && (
-        <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl mb-6 flex items-center gap-2">
-          <AlertCircle className="w-5 h-5" />
-          <span>{error}</span>
-        </div>
-      )}
-
       {/* FILTER TABS */}
-      <div className="flex items-center gap-2 mb-6">
-        <Filter className="w-4 h-4 text-slate-400 ml-1" />
-        <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider mr-2">Filter:</span>
+      <div className="flex gap-2 mb-6">
         <button
           onClick={() => setFilter("ALL")}
           className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
             filter === "ALL" ? "bg-indigo-600 text-white shadow-sm" : "bg-white text-slate-600 hover:bg-slate-100 border border-slate-200"
           }`}
         >
-          All ({approvals.length})
+          All Requests ({approvals.length})
         </button>
         <button
           onClick={() => setFilter("PENDING")}
           className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
-            filter === "PENDING" ? "bg-amber-500 text-white shadow-sm" : "bg-white text-slate-600 hover:bg-slate-100 border border-slate-200"
+            filter === "PENDING" ? "bg-amber-600 text-white shadow-sm" : "bg-white text-slate-600 hover:bg-slate-100 border border-slate-200"
           }`}
         >
           Pending ({pendingCount})
@@ -193,7 +208,7 @@ export default function Approvals() {
           <h3 className="text-lg font-bold text-slate-700">No approval requests found</h3>
           <p className="text-sm text-slate-400 mt-1">
             {filter === "PENDING"
-              ? "All caught up! No requests currently require your sign-off."
+              ? "All caught up! No requests currently require sign-off."
               : "No requests match the selected criteria."}
           </p>
         </div>
@@ -254,7 +269,7 @@ export default function Approvals() {
                     <div className="flex items-start gap-2">
                       <Calendar className="w-3.5 h-3.5 text-indigo-500 mt-0.5 shrink-0" />
                       <div>
-                        <span className="text-slate-400 font-medium">Assigned HOD:</span>{" "}
+                        <span className="text-slate-400 font-medium">Responsible Approver (HOD):</span>{" "}
                         <strong className="text-slate-700">{item.assigned}</strong>
                       </div>
                     </div>
@@ -266,28 +281,62 @@ export default function Approvals() {
                   </div>
                 </div>
 
-                {/* HOD ACTION BUTTONS */}
-                {isHodOrAdmin && isPending && (
-                  <div className="flex gap-2 pt-3 border-t border-slate-100">
-                    <button
-                      disabled={processingId === item.id}
-                      onClick={() => handleApprove(item.id)}
-                      className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold py-2.5 px-3 rounded-xl transition-colors shadow-sm disabled:opacity-50 flex items-center justify-center gap-1.5"
-                    >
-                      <CheckCircle2 className="w-4 h-4" />
-                      Approve
-                    </button>
-                    <button
-                      disabled={processingId === item.id}
-                      onClick={() => {
-                        setRejectModalId(item.id);
-                        setRejectionReason("");
-                      }}
-                      className="flex-1 bg-red-600 hover:bg-red-700 text-white text-xs font-bold py-2.5 px-3 rounded-xl transition-colors shadow-sm disabled:opacity-50 flex items-center justify-center gap-1.5"
-                    >
-                      <XCircle className="w-4 h-4" />
-                      Reject
-                    </button>
+                {/* DECISION / OVERRIDE CONTROLS */}
+                {isPending && (
+                  <div className="pt-3 border-t border-slate-100">
+                    {isAdmin ? (
+                      /* ADMINISTRATOR CONTROLS: Clear Distinction Between Normal Review and Governed Override */
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between text-[11px] text-slate-500">
+                          <span className="flex items-center gap-1 font-semibold text-indigo-700">
+                            <ShieldAlert className="w-3.5 h-3.5" /> Institutional Escalation / Override:
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            disabled={processingId === item.id}
+                            onClick={() => {
+                              setOverrideModalItem({ id: item.id, decision: 'APPROVE', title: item.title });
+                              setOverrideReason("");
+                            }}
+                            className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold py-2 px-2.5 rounded-xl transition shadow-xs disabled:opacity-50 flex items-center justify-center gap-1"
+                          >
+                            <Scale className="w-3.5 h-3.5" /> Override: Approve
+                          </button>
+                          <button
+                            disabled={processingId === item.id}
+                            onClick={() => {
+                              setOverrideModalItem({ id: item.id, decision: 'REJECT', title: item.title });
+                              setOverrideReason("");
+                            }}
+                            className="bg-rose-700 hover:bg-rose-800 text-white text-xs font-bold py-2 px-2.5 rounded-xl transition shadow-xs disabled:opacity-50 flex items-center justify-center gap-1"
+                          >
+                            <XCircle className="w-3.5 h-3.5" /> Override: Reject
+                          </button>
+                        </div>
+                      </div>
+                    ) : user?.role === "HOD" ? (
+                      /* ROUTINE HOD ACTION BUTTONS */
+                      <div className="flex gap-2">
+                        <button
+                          disabled={processingId === item.id}
+                          onClick={() => handleApprove(item.id)}
+                          className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold py-2.5 px-3 rounded-xl transition-colors shadow-sm disabled:opacity-50 flex items-center justify-center gap-1.5"
+                        >
+                          <CheckCircle2 className="w-4 h-4" /> Approve
+                        </button>
+                        <button
+                          disabled={processingId === item.id}
+                          onClick={() => {
+                            setRejectModalId(item.id);
+                            setRejectionReason("");
+                          }}
+                          className="flex-1 bg-red-600 hover:bg-red-700 text-white text-xs font-bold py-2.5 px-3 rounded-xl transition-colors shadow-sm disabled:opacity-50 flex items-center justify-center gap-1.5"
+                        >
+                          <XCircle className="w-4 h-4" /> Reject
+                        </button>
+                      </div>
+                    ) : null}
                   </div>
                 )}
               </div>
@@ -311,7 +360,7 @@ export default function Approvals() {
         </div>
       </div>
 
-      {/* REJECT REASON MODAL */}
+      {/* REJECT REASON MODAL (FOR HOD) */}
       {rejectModalId && (
         <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-200">
@@ -339,6 +388,50 @@ export default function Approvals() {
                 className="px-4 py-2 text-xs font-bold bg-red-600 hover:bg-red-700 text-white rounded-lg disabled:opacity-50"
               >
                 Confirm Rejection
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ADMIN OVERRIDE JUSTIFICATION MODAL */}
+      {overrideModalItem && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-200">
+            <div className="flex items-center gap-2 text-indigo-700 font-bold text-xs uppercase tracking-wider mb-2">
+              <Scale className="w-4 h-4" /> Administrator Institutional Governance
+            </div>
+            <h3 className="text-lg font-bold text-slate-900 mb-1">
+              Admin Override: {overrideModalItem.decision === 'APPROVE' ? "Approve Event" : "Reject Event"}
+            </h3>
+            <p className="text-xs text-slate-600 mb-3">
+              Task/Event: <strong>{overrideModalItem.title}</strong>
+            </p>
+            <p className="text-xs text-amber-800 bg-amber-50 p-2.5 rounded-lg border border-amber-200 mb-3">
+              <strong>Audit Policy:</strong> Administrator overrides bypass routine HOD review. A mandatory, non-empty justification must be provided and will be permanently recorded in the institution's audit ledger.
+            </p>
+            <textarea
+              rows={3}
+              value={overrideReason}
+              onChange={(e) => setOverrideReason(e.target.value)}
+              placeholder="Mandatory justification reason (e.g., Authorized per Dean circular on university accreditation or urgent schedule resolution)..."
+              className="w-full text-xs border border-slate-300 rounded-xl p-3 focus:outline-none focus:ring-2 focus:ring-indigo-500 mb-4"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setOverrideModalItem(null)}
+                className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-lg"
+              >
+                Cancel
+              </button>
+              <button
+                disabled={!overrideReason.trim() || processingId === overrideModalItem.id}
+                onClick={handleAdminOverrideConfirm}
+                className={`px-4 py-2 text-xs font-bold text-white rounded-lg shadow-sm disabled:opacity-50 ${
+                  overrideModalItem.decision === 'APPROVE' ? 'bg-indigo-600 hover:bg-indigo-700' : 'bg-rose-700 hover:bg-rose-800'
+                }`}
+              >
+                Confirm Override
               </button>
             </div>
           </div>

@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { useAuth } from '../../contexts/AuthContext';
 import { TaskResponse, Subtask, EmployeeResponse } from '../../types';
 import { tasksApi } from '../../api';
 import TaskComments from './TaskComments';
@@ -52,6 +53,7 @@ export default function TaskDetailsModal({
   const [allDepartmentTasks, setAllDepartmentTasks] = useState<TaskResponse[]>([]);
   const [selectedPrereqId, setSelectedPrereqId] = useState("");
 
+  const { user } = useAuth();
   const isHod = role === "HOD" || role === "ADMIN";
   void facultyList;
 
@@ -551,55 +553,76 @@ export default function TaskDetailsModal({
                   )}
                 </div>
 
-                {/* HOD Review Decision Card */}
+                {/* Verification Authority Card (With Anti-Self-Approval Enforcement) */}
                 {isHod && (
-                  <div className="bg-white p-4 rounded-xl border-2 border-indigo-100 shadow-sm space-y-3">
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800 flex items-center gap-1.5">
-                      📋 HOD Verification Action
-                    </h4>
-                    <p className="text-[11px] text-slate-500 leading-snug">
-                      Review assignee evidence, reported progress ({reportedProgress}), and reports before approving.
-                    </p>
+                  (() => {
+                    const isAssignee = user?.id === task.assigned_id || (user?.name && task.assigned && task.assigned.toLowerCase().includes(user.name.toLowerCase()));
+                    const isAdmin = role === "ADMIN";
+                    const isSelfAssignee = isAssignee && !isAdmin;
 
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600 mb-1">Feedback / Decision Remarks</label>
-                      <textarea
-                        value={adminRemarks}
-                        onChange={(e) => setAdminRemarks(e.target.value)}
-                        placeholder="Enter remarks for approval or mandatory reason for revision/rejection..."
-                        className="w-full border border-slate-300 rounded-lg p-2 text-xs h-20 outline-none focus:ring-2 focus:ring-indigo-500"
-                      />
-                    </div>
+                    if (isSelfAssignee) {
+                      return (
+                        <div className="bg-amber-50/80 p-4 rounded-xl border border-amber-200 shadow-xs space-y-2">
+                          <h4 className="text-xs font-bold uppercase tracking-wider text-amber-900 flex items-center gap-1.5">
+                            🛡️ Independent Verification Required
+                          </h4>
+                          <p className="text-[11px] text-amber-800 leading-relaxed">
+                            You are assigned to this task. To ensure institutional accountability, <strong>self-approval is strictly prohibited</strong>. Your submitted progress and reports will be verified by the Administrator.
+                          </p>
+                        </div>
+                      );
+                    }
 
-                    <div className="flex flex-col gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => handleReviewDecision('APPROVE')}
-                        disabled={updating}
-                        className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition shadow-sm"
-                      >
-                        <CheckCircle2 className="w-4 h-4" /> Approve & Confirm Verified
-                      </button>
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleReviewDecision('RECHECK')}
-                          disabled={updating}
-                          className="w-full bg-amber-500 hover:bg-amber-600 text-white py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition shadow-sm"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" /> Request Re-check
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleReviewDecision('REJECT')}
-                          disabled={updating}
-                          className="w-full bg-rose-600 hover:bg-rose-700 text-white py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition shadow-sm"
-                        >
-                          <XCircle className="w-3.5 h-3.5" /> Reject
-                        </button>
+                    return (
+                      <div className="bg-white p-4 rounded-xl border-2 border-indigo-100 shadow-sm space-y-3">
+                        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800 flex items-center gap-1.5">
+                          {isAdmin ? "🏛️ Administrator Verification Action" : "📋 HOD Verification Action"}
+                        </h4>
+                        <p className="text-[11px] text-slate-500 leading-snug">
+                          Review evidence, reported progress ({reportedProgress}), and submitted reports before sign-off.
+                        </p>
+
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">Feedback / Decision Remarks</label>
+                          <textarea
+                            value={adminRemarks}
+                            onChange={(e) => setAdminRemarks(e.target.value)}
+                            placeholder="Enter remarks for approval or mandatory reason for revision/rejection..."
+                            className="w-full border border-slate-300 rounded-lg p-2 text-xs h-20 outline-none focus:ring-2 focus:ring-indigo-500"
+                          />
+                        </div>
+
+                        <div className="flex flex-col gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => handleReviewDecision('APPROVE')}
+                            disabled={updating}
+                            className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition shadow-sm"
+                          >
+                            <CheckCircle2 className="w-4 h-4" /> Approve & Confirm Verified
+                          </button>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleReviewDecision('RECHECK')}
+                              disabled={updating}
+                              className="w-full bg-amber-500 hover:bg-amber-600 text-white py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition shadow-sm"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" /> Request Re-check
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleReviewDecision('REJECT')}
+                              disabled={updating}
+                              className="w-full bg-rose-600 hover:bg-rose-700 text-white py-1.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition shadow-sm"
+                            >
+                              <XCircle className="w-3.5 h-3.5" /> Reject
+                            </button>
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                  </div>
+                    );
+                  })()
                 )}
 
               </div>

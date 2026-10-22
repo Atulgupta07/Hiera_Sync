@@ -5,7 +5,8 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from google.cloud.firestore import Client
 from google.cloud.firestore_v1.base_query import FieldFilter
 from app.database.session import get_db
-from app.schemas.schemas import ApprovalCreate, ApprovalUpdate, ApprovalResponse
+from app.schemas.schemas import ApprovalCreate, ApprovalUpdate, ApprovalResponse, ApprovalOverrideRequest
+from app.services.audit_service import record_audit_log
 from app.auth.permissions import get_current_active_user, check_role
 from app.models.models import User, RoleEnum
 from app.api.v1.notifications import trigger_notification
@@ -195,6 +196,40 @@ def approve_request(
                 "updated_at": now_iso
             })
             logger.info(f"Synchronized event {event_id} status to UPCOMING following HOD approval.")
+
+    # Sync linked Task if item_type == "TASK" or task_id is present
+    task_id = app_data.get("task_id")
+    if task_id:
+        tsk_ref = db.collection('tasks').document(task_id)
+        tsk_doc = tsk_ref.get()
+        if tsk_doc.exists:
+            tsk_data = tsk_doc.to_dict()
+            tsk_ref.update({
+                "approval_status": "APPROVED",
+                "status": "TODO",
+                "is_active": True,
+                "approved_by": current_user.id,
+                "approved_at": now_iso,
+                "updated_at": now_iso
+            })
+            logger.info(f"Synchronized task {task_id} status to APPROVED/ACTIVE following HOD approval.")
+            
+            # Now notify the assigned student/faculty that the task is active
+            assigned_id = tsk_data.get("assigned_id")
+            if assigned_id:
+                try:
+                    trigger_notification(
+                        db=db,
+                        user_id=assigned_id,
+                        notif_type="Assignment",
+                        title=f"New Task Assigned: {tsk_data.get('title')}",
+                        message=f"A task assigned to you has been approved by HOD: '{tsk_data.get('title')}'",
+                        target_route="/tasks",
+                        priority=tsk_data.get("priority", "Medium"),
+                        icon="??"
+                    )
+                except Exception as e:
+                    logger.warning(f"Failed to notify assignee on task approval: {e}")
             
     # Notify requesting teacher
     requester_id = app_data.get("requester_id")
@@ -319,3 +354,130 @@ def delete_approval(
         
     doc_ref.delete()
     return None
+
+@router.put("/{approval_id}/override", response_model=ApprovalResponse)
+def admin_override_approval(
+    approval_id: str,
+    override_req: ApprovalOverrideRequest,
+    db: Client = Depends(get_db),
+    current_user: User = Depends(check_role([RoleEnum.ADMIN]))
+):
+    """
+    Explicit Administrator Governance Override:
+    Allows an Administrator to intervene and execute an authorized override
+    decision (APPROVE or REJECT) on delayed, escalated, or policy-critical approvals.
+    Mandates a non-empty audit justification reason and records an immutable audit log.
+    """
+    decision = override_req.decision.upper()
+    if decision not in ["APPROVE", "REJECT"]:
+        raise HTTPException(status_code=400, detail="Invalid override decision. Must be APPROVE or REJECT.")
+
+    reason = override_req.reason.strip()
+    if not reason:
+        raise HTTPException(status_code=400, detail="An explicit justification reason is required for Administrator override.")
+
+    doc_ref = db.collection('approvals').document(approval_id)
+    doc = doc_ref.get()
+    if not doc.exists:
+        raise HTTPException(status_code=404, detail="Approval request not found.")
+
+    app_data = doc.to_dict()
+    prev_status = app_data.get("status", "Pending")
+    new_status = "Approved" if decision == "APPROVE" else "Rejected"
+
+    now_iso = datetime.utcnow().isoformat()
+    update_fields = {
+        "status": new_status,
+        "is_overridden": True,
+        "override_by_id": current_user.id,
+        "override_by_name": current_user.name,
+        "override_reason": reason,
+        "override_at": now_iso,
+        "reviewed_at": now_iso,
+        "reviewed_by": current_user.id,
+        "reviewer_name": f"{current_user.name} (Admin Override)",
+        "comments": f"[ADMIN OVERRIDE: {reason}]"
+    }
+    doc_ref.update(update_fields)
+
+    # Sync Event if item_type == "EVENT" or event_id is present
+    event_id = app_data.get("event_id")
+    event_title = app_data.get("title", "Event")
+    if event_id:
+        evt_ref = db.collection('events').document(event_id)
+        evt_doc = evt_ref.get()
+        if evt_doc.exists:
+            evt_data = evt_doc.to_dict()
+            event_title = evt_data.get("title", event_title)
+            evt_update = {
+                "status": "UPCOMING" if decision == "APPROVE" else "REJECTED",
+                "requires_approval": False if decision == "APPROVE" else True,
+                "overridden_by": current_user.id,
+                "override_reason": reason,
+                "updated_at": now_iso
+            }
+            if decision == "APPROVE":
+                evt_update["approved_by"] = current_user.id
+                evt_update["approved_at"] = now_iso
+            else:
+                evt_update["rejected_by"] = current_user.id
+                evt_update["rejected_at"] = now_iso
+                evt_update["rejection_reason"] = f"Admin Override: {reason}"
+            evt_ref.update(evt_update)
+            logger.info(f"Admin override on event {event_id}: {decision}")
+
+    # Record Audit Trail in activity_logs
+    try:
+        record_audit_log(
+            db=db,
+            item_type="EVENT" if event_id else "APPROVAL",
+            item_id=event_id or approval_id,
+            action="ADMIN_OVERRIDE",
+            performed_by_id=current_user.id,
+            performed_by_name=current_user.name,
+            performed_by_role="ADMIN",
+            creator_id=app_data.get("requester_id"),
+            previous_deadline=prev_status,
+            new_deadline=new_status,
+            reason=reason,
+            approval_status=new_status,
+            approval_id=approval_id
+        )
+    except Exception as e:
+        logger.warning(f"Could not record audit log for admin override: {e}")
+
+    # Notify requester & assigned HOD
+    requester_id = app_data.get("requester_id")
+    approver_id = app_data.get("approver_id")
+    
+    if requester_id:
+        try:
+            trigger_notification(
+                db=db,
+                user_id=requester_id,
+                notif_type="Approval",
+                title=f"Admin Override: {event_title} ({new_status})",
+                message=f"Administrator {current_user.name} enacted an institutional override ({new_status}) on '{event_title}'. Justification: {reason}",
+                target_route="/calendar",
+                priority="High",
+                icon="⚖️"
+            )
+        except Exception as e:
+            logger.error(f"Failed to notify requester of override: {e}")
+
+    if approver_id and approver_id != current_user.id:
+        try:
+            trigger_notification(
+                db=db,
+                user_id=approver_id,
+                notif_type="Approval",
+                title=f"Notice: Admin Override on {event_title}",
+                message=f"Administrator {current_user.name} reviewed '{event_title}' via override ({new_status}). Reason: {reason}",
+                target_route="/approvals",
+                priority="Medium",
+                icon="⚖️"
+            )
+        except Exception as e:
+            logger.error(f"Failed to notify HOD of override: {e}")
+
+    return doc_ref.get().to_dict()
