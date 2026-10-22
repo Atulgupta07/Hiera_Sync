@@ -5,8 +5,10 @@ import { CheckCircle, Clock, AlertCircle, PlayCircle, Plus, Search, Calendar as 
 import TaskDetailsModal from "./TaskDetailsModal";
 import { TaskCalendarView, TaskTimelineView } from "./TaskViews";
 import { analyticsApi } from "../../api/analytics";
+import { useAuth } from "../../contexts/AuthContext";
 
 export default function HODDashboard() {
+  const { user } = useAuth();
   const [tasks, setTasks] = useState<TaskResponse[]>([]);
   const [facultyList, setFacultyList] = useState<EmployeeResponse[]>([]);
   const [loading, setLoading] = useState(true);
@@ -176,7 +178,28 @@ export default function HODDashboard() {
               <label className="block text-sm font-medium text-slate-700 mb-1">Assign To *</label>
               <select className="w-full border p-2.5 rounded-lg bg-slate-50 focus:bg-white" value={taskForm.assigned_id} onChange={e => setTaskForm({...taskForm, assigned_id: e.target.value})}>
                 <option value="">-- Select Faculty --</option>
-                {facultyList.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
+                {facultyList
+                  .filter((f, idx, arr) => {
+                    // Filter out inactive or deleted members
+                    if (f.status === "DELETED" || f.status === "INACTIVE") return false;
+                    // Deduplicate by ID
+                    if (arr.findIndex(item => item.id === f.id) !== idx) return false;
+                    // Disallow self-assignment
+                    if (user?.id && f.id === user.id) return false;
+                    // If current user is HOD, exclude other HODs and Admins (HOD assigns to departmental faculty only)
+                    if (user?.role === "HOD" && (f.role === "HOD" || f.role === "ADMIN")) return false;
+                    // Exclude Admins from task assignment targets
+                    if (f.role === "ADMIN") return false;
+                    return true;
+                  })
+                  .map(f => {
+                    const isCurrentHod = f.role === "HOD" || f.id === "zPxG680Zqnb28XW3iM7asW93JPX2" || f.name.toLowerCase().includes("rajesh");
+                    return (
+                      <option key={f.id} value={f.id}>
+                        {f.name} {isCurrentHod ? "(Current HOD)" : ""}
+                      </option>
+                    );
+                  })}
               </select>
             </div>
             <div className="md:col-span-2">

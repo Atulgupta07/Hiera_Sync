@@ -265,17 +265,56 @@ def calculate_task_risk(task: Dict[str, Any], faculty_workload: int = 1) -> Dict
 
 @router.get("/", response_model=List[TaskResponse])
 def get_tasks(
-    priority: Optional[str] = Query(None),
-    status_filter: Optional[str] = Query(None, alias="status"),
-    assigned_to: Optional[str] = Query(None, alias="assigned"),
+    priority: Optional[str] = None,
+    status_filter: Optional[str] = None,
+    assigned_to: Optional[str] = None,
+    department_id: Optional[str] = None,
     db: Client = Depends(get_db),
     current_user: User = Depends(get_current_active_user)
 ):
-    tasks_ref = db.collection('tasks').where(filter=FieldFilter('department_id', '==', current_user.department_id))
-    docs = list(tasks_ref.stream())
+    """
+    List tasks with institutional governance scoping:
+    - ADMIN: Institution-wide visibility across all departments. Can filter by department_id.
+    - HOD: Sees tasks in their department PLUS tasks assigned directly to the HOD by Admin.
+    - FACULTY: Sees only tasks where they are an assigned faculty member.
+    """
     tasks = []
-    
-    all_raw_tasks = [doc.to_dict() for doc in docs]
+    if current_user.role == RoleEnum.ADMIN:
+        tasks_ref = db.collection('tasks')
+        if department_id:
+            tasks_ref = tasks_ref.where(filter=FieldFilter('department_id', '==', department_id))
+        docs = list(tasks_ref.stream())
+        all_raw_tasks = [doc.to_dict() for doc in docs]
+    elif current_user.role == RoleEnum.HOD:
+        # Department tasks
+        dept_docs = []
+        if current_user.department_id:
+            dept_docs = list(db.collection('tasks').where(filter=FieldFilter('department_id', '==', current_user.department_id)).stream())
+        # Also include tasks assigned directly to HOD (e.g. from Admin)
+        hod_assigned_docs = list(db.collection('tasks').where(filter=FieldFilter('assigned_id', '==', current_user.id)).stream())
+        
+        seen_ids = set()
+        all_raw_tasks = []
+        for doc in (dept_docs + hod_assigned_docs):
+            t_data = doc.to_dict()
+            t_id = t_data.get('id', doc.id)
+            if t_id not in seen_ids:
+                seen_ids.add(t_id)
+                all_raw_tasks.append(t_data)
+    else:
+        # Faculty / Students
+        dept_docs = []
+        if current_user.department_id:
+            dept_docs = list(db.collection('tasks').where(filter=FieldFilter('department_id', '==', current_user.department_id)).stream())
+        assigned_docs = list(db.collection('tasks').where(filter=FieldFilter('assigned_id', '==', current_user.id)).stream())
+        seen_ids = set()
+        all_raw_tasks = []
+        for doc in (dept_docs + assigned_docs):
+            t_data = doc.to_dict()
+            t_id = t_data.get('id', doc.id)
+            if t_id not in seen_ids:
+                seen_ids.add(t_id)
+                all_raw_tasks.append(t_data)
 
     # Precompute faculty workload (count of active tasks per assignee)
     workload_map = {}
@@ -286,6 +325,17 @@ def get_tasks(
                 workload_map[assignee] = workload_map.get(assignee, 0) + 1
 
     for data in all_raw_tasks:
+        # Prevent students and unapproved assignees from seeing tasks before HOD approval
+        is_creator = data.get("creator_id") == current_user.id
+        is_admin_or_hod = current_user.role in [RoleEnum.ADMIN, RoleEnum.HOD]
+        is_active = data.get("is_active", True)
+        approval_status = data.get("approval_status", "NOT_REQUIRED")
+
+        # If task requires approval and is pending/rejected, only creator or HOD/Admin can see it
+        if approval_status in ["PENDING", "REJECTED"] and not is_active:
+            if not (is_creator or is_admin_or_hod):
+                continue
+
         # Secure isolation for faculty
         if current_user.role == RoleEnum.FACULTY:
             is_assigned = False
@@ -295,6 +345,8 @@ def get_tasks(
             elif data.get("assigned_id") == current_user.id:
                 is_assigned = True
             elif current_user.name.lower() in data.get("assigned", "").lower():
+                is_assigned = True
+            elif is_creator:
                 is_assigned = True
             if not is_assigned:
                 continue
@@ -319,16 +371,88 @@ def get_tasks(
 def create_task(
     task: TaskCreate,
     db: Client = Depends(get_db),
-    current_user: User = Depends(check_role([RoleEnum.ADMIN, RoleEnum.HOD]))
+    current_user: User = Depends(check_role([RoleEnum.ADMIN, RoleEnum.HOD, RoleEnum.FACULTY, RoleEnum.TEACHER]))
 ):
     task_id = str(uuid.uuid4())
     db_task = task.dict()
     db_task['id'] = task_id
     db_task['created_at'] = datetime.utcnow().isoformat()
-    db_task['department_id'] = current_user.department_id
     db_task['creator_id'] = current_user.id
     db_task['creator_name'] = current_user.name
     db_task['creator_role'] = current_user.role.value if hasattr(current_user.role, 'value') else str(current_user.role)
+
+    # Server-side validation of assignee & department resolution
+    target_dept_id = current_user.department_id
+    assigned_user = None
+    if task.assigned_id:
+        u_doc = db.collection('users').document(task.assigned_id).get()
+        if not u_doc.exists:
+            raise HTTPException(status_code=400, detail="Assigned user does not exist.")
+        assigned_user = u_doc.to_dict()
+        assignee_role = (assigned_user.get("role") or "").upper()
+
+        sender_role = (current_user.role.value if hasattr(current_user.role, 'value') else str(current_user.role)).upper()
+
+        # Rule: Users must not assign tasks to themselves
+        if task.assigned_id == current_user.id:
+            raise HTTPException(status_code=400, detail="Self-assignment is not allowed. You cannot assign a task to yourself.")
+
+        # Rule: Assigned user must be active and not deleted
+        if (assigned_user.get("status") or "").upper() in ["DELETED", "INACTIVE"]:
+            raise HTTPException(status_code=400, detail="Cannot assign tasks to a deleted or inactive member.")
+
+        # Enforce strict role-based task assignment hierarchy:
+        # 1. Admin -> HOD or eligible Faculty/Teacher
+        if sender_role == "ADMIN":
+            if assignee_role == "ADMIN":
+                raise HTTPException(status_code=400, detail="Admin-to-Admin task assignment is not allowed.")
+            target_dept_id = assigned_user.get("department_id") or task.department_id
+            db_task['assigned_role'] = assignee_role
+            db_task['is_admin_assigned'] = (assignee_role == "HOD")
+
+        # 2. HOD -> Faculty/Teacher within authorized department
+        elif sender_role == "HOD":
+            if assignee_role == "HOD":
+                raise HTTPException(status_code=400, detail="HOD-to-HOD task assignment is not allowed.")
+            if assignee_role == "ADMIN":
+                raise HTTPException(status_code=403, detail="HODs cannot assign tasks to Administrators.")
+            if assigned_user.get("department_id") and current_user.department_id and assigned_user.get("department_id") != current_user.department_id:
+                raise HTTPException(status_code=403, detail="HODs cannot assign tasks to users outside their authorized department.")
+            target_dept_id = current_user.department_id
+            db_task['is_admin_assigned'] = False
+
+        # 3. Teacher/Faculty -> Students within authorized department/class
+        elif sender_role in ["FACULTY", "TEACHER"]:
+            if assignee_role in ["ADMIN", "HOD"]:
+                raise HTTPException(status_code=403, detail="Teachers cannot assign tasks to HODs or Administrators.")
+            if assignee_role in ["FACULTY", "TEACHER"]:
+                raise HTTPException(status_code=400, detail="Teacher-to-Teacher task assignment is not allowed.")
+            target_dept_id = current_user.department_id
+            db_task['is_admin_assigned'] = False
+
+        # 4. Student/Member -> No task assignment
+        else:
+            raise HTTPException(status_code=403, detail="Students are not authorized to create or assign tasks.")
+    else:
+        # Unassigned or named
+        if current_user.role == RoleEnum.ADMIN and task.department_id:
+            target_dept_id = task.department_id
+        db_task['is_admin_assigned'] = False
+
+    db_task['department_id'] = target_dept_id
+
+    # Deduplication check: prevent accidental double-submit within 30 seconds
+    existing_query = list(db.collection('tasks').where(filter=FieldFilter('title', '==', task.title)).where(filter=FieldFilter('assigned_id', '==', task.assigned_id or '')).limit(1).stream())
+    if existing_query:
+        ex_data = existing_query[0].to_dict()
+        ex_created = ex_data.get('created_at', '')
+        if ex_created:
+            try:
+                dt_ex = datetime.fromisoformat(ex_created.replace('Z', ''))
+                if (datetime.utcnow() - dt_ex).total_seconds() < 15:
+                    return ex_data
+            except Exception:
+                pass
     
     # Dependency validation & Cycle check
     candidate_deps = [d.strip() for d in (db_task.get('depends_on') or []) if d.strip()]
@@ -346,6 +470,60 @@ def create_task(
     dep_status, blocked_by = evaluate_dependency_readiness(db, candidate_deps)
     db_task['dependency_status'] = dep_status
     db_task['blocked_by'] = blocked_by
+
+    # Teacher-Created Task Approval Routing:
+    sender_role_str = (current_user.role.value if hasattr(current_user.role, 'value') else str(current_user.role)).upper()
+    requires_hod_approval = sender_role_str in ["FACULTY", "TEACHER"]
+
+    if requires_hod_approval:
+        db_task['approval_status'] = "PENDING"
+        db_task['status'] = "Pending Approval"
+        db_task['is_active'] = False
+        
+        # Route to Department HOD
+        from app.api.v1.events import find_department_hod
+        hod_user = find_department_hod(db, current_user.department_id)
+        if not hod_user:
+            raise HTTPException(status_code=400, detail="Your department does not have an assigned HOD to approve this task.")
+
+        approval_id = f"app_tsk_{uuid.uuid4().hex[:10]}"
+        approval_record = {
+            "id": approval_id,
+            "title": f"Task Approval: {db_task['title']}",
+            "requested": current_user.name,
+            "assigned": hod_user.name,
+            "requester_id": current_user.id,
+            "approver_id": hod_user.id,
+            "department_id": current_user.department_id,
+            "task_id": task_id,
+            "item_type": "TASK",
+            "priority": db_task.get("priority", "Medium"),
+            "status": "Pending",
+            "created_at": datetime.utcnow().isoformat(),
+            "reviewed_at": None,
+            "comments": db_task.get("description")
+        }
+        db_task['approval_id'] = approval_id
+        db_task['approver_id'] = hod_user.id
+        db.collection('approvals').document(approval_id).set(approval_record)
+
+        # Notify HOD
+        try:
+            trigger_notification(
+                db=db,
+                user_id=hod_user.id,
+                notif_type="Approval",
+                title=f"New Task Approval Request: {db_task['title']}",
+                message=f"Faculty {current_user.name} submitted task '{db_task['title']}' for HOD sign-off.",
+                target_route="/approvals",
+                priority=db_task.get("priority", "Medium"),
+                icon="?"
+            )
+        except Exception as e:
+            logger.warning(f"Failed to notify HOD of task approval request: {e}")
+    else:
+        db_task['approval_status'] = "NOT_REQUIRED"
+        db_task['is_active'] = True
 
     # Save to Firestore
     db.collection('tasks').document(task_id).set(db_task)
@@ -650,7 +828,7 @@ def update_task(
 def delete_task(
     task_id: str,
     db: Client = Depends(get_db),
-    current_user: User = Depends(check_role([RoleEnum.ADMIN, RoleEnum.HOD]))
+    current_user: User = Depends(check_role([RoleEnum.ADMIN, RoleEnum.HOD, RoleEnum.FACULTY, RoleEnum.TEACHER]))
 ):
     doc_ref = db.collection('tasks').document(task_id)
     if not doc_ref.get().exists:
@@ -664,7 +842,7 @@ def review_task(
     task_id: str,
     review_in: TaskReviewRequest,
     db: Client = Depends(get_db),
-    current_user: User = Depends(check_role([RoleEnum.ADMIN, RoleEnum.HOD]))
+    current_user: User = Depends(check_role([RoleEnum.ADMIN, RoleEnum.HOD, RoleEnum.FACULTY, RoleEnum.TEACHER]))
 ):
     doc_ref = db.collection('tasks').document(task_id)
     doc = doc_ref.get()
@@ -676,6 +854,27 @@ def review_task(
     remarks = (review_in.remarks or "").strip()
     assigned_user_id = existing_data.get("assigned_id")
     task_title = existing_data.get("title", "Task")
+
+    # Anti-Self-Approval Enforcement:
+    # A task assignee CANNOT verify their own completion report under any circumstances.
+    is_assignee = (
+        current_user.id == assigned_user_id or
+        current_user.name.lower() in existing_data.get("assigned", "").lower() or
+        current_user.id in existing_data.get("assignee_ids", [])
+    )
+    if is_assignee and current_user.role != RoleEnum.ADMIN:
+        raise HTTPException(
+            status_code=403,
+            detail="Self-approval prohibited: Task assignee cannot verify or sign off their own reported completion."
+        )
+
+    # If the task was assigned directly by Admin to an HOD, verification authority resides with Admin
+    if existing_data.get("is_admin_assigned") or existing_data.get("creator_role") == "ADMIN":
+        if current_user.role != RoleEnum.ADMIN:
+            raise HTTPException(
+                status_code=403,
+                detail="This institutional task was assigned by an Administrator. Verification requires Administrator sign-off."
+            )
 
     now_iso = datetime.utcnow().isoformat()
     if decision == "APPROVE":
