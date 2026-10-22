@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from google.cloud.firestore import Client
-from typing import Optional
+from typing import Optional, List
 import uuid
 import random
 import string
@@ -54,6 +54,17 @@ def create_department(
         })
 
     return dept_data
+
+@router.get("/", response_model=List[DepartmentResponse])
+def get_all_departments(
+    db: Client = Depends(get_db),
+    current_user: User = Depends(get_current_active_user)
+):
+    """Returns all departments so Admin can assign members or HODs."""
+    departments_ref = db.collection('departments')
+    docs = departments_ref.stream()
+    return [d.to_dict() for d in docs]
+
 
 @router.get("/me", response_model=Optional[DepartmentResponse])
 def get_my_department(
