@@ -93,6 +93,13 @@ def login(login_in: LoginRequest, db: Client = Depends(get_db)):
         )
     
     user_doc = users[0].to_dict()
+
+    if user_doc.get("status") in ["DELETED", "INACTIVE"]:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Account has been deactivated or deleted. Please contact your institution administrator.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     
     if not verify_password(login_in.password, user_doc.get("hashed_password", "")):
         raise HTTPException(
@@ -225,6 +232,9 @@ def list_employees(
     employees = []
     for doc in docs:
         data = doc.to_dict()
+        # Exclude deleted or inactive members from active directories & assignment dropdowns
+        if (data.get("status") or "").upper() in ["DELETED", "INACTIVE"]:
+            continue
         if search:
             q = search.lower()
             name_match = q in data.get("name", "").lower()
@@ -284,6 +294,13 @@ def create_employee(
         "status": "ACTIVE"
     }
     db.collection('users').document(fb_user.uid).set(data)
+
+    # If new employee is an HOD and department_id is assigned, update department's hod_id
+    if data["role"] == "HOD" and data.get("department_id"):
+        try:
+            db.collection('departments').document(data["department_id"]).update({"hod_id": fb_user.uid})
+        except Exception as e:
+            logger.warning(f"Failed to set hod_id on department {data['department_id']}: {e}")
     
     # Send welcome email with password
     try:
@@ -309,8 +326,91 @@ def update_employee(
     update_data = {k: v for k, v in employee_update.dict(exclude_unset=True).items() if v is not None}
     if "role" in update_data and hasattr(update_data["role"], 'value'):
         update_data["role"] = update_data["role"].value
-        
+
+    # Allow Admin to reset or update employee/HOD password
+    if "password" in update_data and update_data["password"]:
+        new_pwd = update_data.pop("password")
+        update_data["hashed_password"] = get_password_hash(new_pwd)
+        try:
+            firebase_auth.update_user(employee_id, password=new_pwd)
+        except Exception as e:
+            logger.warning(f"Could not update password in Firebase Auth for user {employee_id}: {e}")
+
+    # If role changed to HOD or department_id changed, synchronize departments collection
+    new_role = update_data.get("role", doc.to_dict().get("role"))
+    new_dept_id = update_data.get("department_id", doc.to_dict().get("department_id"))
+    if new_role == "HOD" and new_dept_id:
+        try:
+            db.collection('departments').document(new_dept_id).update({"hod_id": employee_id})
+        except Exception as e:
+            logger.warning(f"Failed to update hod_id on department {new_dept_id}: {e}")
+
     doc_ref.update(update_data)
+    user_cache.delete(employee_id)
     updated_doc = doc_ref.get().to_dict()
     return updated_doc
 
+
+
+@router.delete("/employees/{employee_id}")
+def delete_employee(
+    employee_id: str,
+    db: Client = Depends(get_db),
+    current_user: User = Depends(check_role([RoleEnum.ADMIN]))
+):
+    """
+    Admin member deletion:
+    Soft-deletes the member by setting status to 'DELETED' so historical records
+    (tasks, audits, comments, events) retain full historical integrity and ID references,
+    while removing them completely from active lists and task assignment dropdowns.
+    Also unbinds department hod_id if this member was the department HOD.
+    """
+    if employee_id == current_user.id:
+        raise HTTPException(status_code=400, detail="Administrators cannot delete their own account.")
+
+    doc_ref = db.collection('users').document(employee_id)
+    doc = doc_ref.get()
+    if not doc.exists:
+        raise HTTPException(status_code=404, detail="Employee not found")
+
+    user_data = doc.to_dict()
+    now_iso = datetime.utcnow().isoformat()
+
+    # Soft delete in Firestore
+    doc_ref.update({
+        "status": "DELETED",
+        "deleted_at": now_iso,
+        "deleted_by": current_user.id
+    })
+
+    # If this user was the HOD of a department, clear hod_id so it can be reassigned
+    dept_id = user_data.get("department_id")
+    if dept_id:
+        dept_ref = db.collection('departments').document(dept_id)
+        dept_doc = dept_ref.get()
+        if dept_doc.exists and dept_doc.to_dict().get("hod_id") == employee_id:
+            dept_ref.update({"hod_id": None})
+
+    # Clear user cache
+    user_cache.delete(employee_id)
+
+    # Optional: disable in Firebase Auth so they cannot log in
+    try:
+        firebase_auth.update_user(employee_id, disabled=True)
+    except Exception as e:
+        logger.warning(f"Could not disable Firebase Auth user {employee_id}: {e}")
+
+    # Log in activity logs
+    try:
+        db.collection('activity_logs').document().set({
+            "user_id": current_user.id,
+            "user_name": current_user.name,
+            "action": f"Member Deleted: {user_data.get('name')}",
+            "category": "user_management",
+            "details": f"Admin deleted member {user_data.get('email')} ({user_data.get('role')})",
+            "timestamp": now_iso
+        })
+    except Exception:
+        pass
+
+    return {"message": f"Member {user_data.get('name')} successfully deleted."}
