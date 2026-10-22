@@ -119,7 +119,12 @@ export default function AIAssistantPage() {
     }
   };
 
-  const handleClear = () => {
+  const handleClear = async () => {
+    try {
+      await aiApi.clearHistory();
+    } catch (err) {
+      console.error("Failed to clear chat history from backend:", err);
+    }
     setMessages([
       {
         user: "System Initialized",

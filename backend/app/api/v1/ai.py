@@ -677,6 +677,31 @@ def get_ai_chat_history(
         return []
 
 
+
+@router.delete("/history")
+def clear_ai_chat_history(
+    db: Client = Depends(get_db),
+    current_user: User = Depends(get_current_active_user)
+):
+    try:
+        chats_ref = db.collection('ai_chats')
+        docs = chats_ref.where('user_id', '==', current_user.id).stream()
+        batch = db.batch()
+        count = 0
+        for doc in docs:
+            batch.delete(doc.reference)
+            count += 1
+            if count >= 450:
+                batch.commit()
+                batch = db.batch()
+                count = 0
+        if count > 0:
+            batch.commit()
+        return {"message": "Chat history cleared successfully"}
+    except Exception as e:
+        logger.error(f"Error clearing ai_chats history: {e}")
+        raise HTTPException(status_code=500, detail="Failed to clear chat history")
+
 @router.post("/generate-report", response_model=AIReportResponse)
 def generate_ai_report(
     db: Client = Depends(get_db),
@@ -781,4 +806,3 @@ def get_notification_summary(
     return {
         "summary": "AI Summary: Department activities are progressing normally. Priority focus recommended on upcoming project submissions and scheduled academic audits."
     }
-
