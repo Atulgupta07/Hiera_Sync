@@ -187,6 +187,19 @@ export interface InstitutionalEventItem {
   description?: string;
   teaching_learning_notes?: string;
   location?: string;
+  event_type?: string;
+  date_precision?: string;
+  confidence?: number;
+  review_status?: string;
+  uncertainty_reason?: string;
+  is_tentative?: boolean;
+  source_page?: number;
+  source_text?: string;
+  original_date_text?: string;
+  is_duplicate?: boolean;
+  duplicate_of_id?: string;
+  duplicate_reason?: string;
+  extraction_method?: string;
 }
 
 export interface InstitutionalCalendarUploadResponse {
@@ -198,6 +211,12 @@ export interface InstitutionalCalendarUploadResponse {
   total_extracted: number;
   events: InstitutionalEventItem[];
   message: string;
+  pages_processed?: number;
+  high_confidence_count?: number;
+  medium_confidence_count?: number;
+  low_confidence_count?: number;
+  duplicate_count?: number;
+  tentative_count?: number;
 }
 
 export interface InstitutionalCalendarPublishRequest {
@@ -255,6 +274,9 @@ export interface TaskCreate {
   assigned_id?: string;
   subtasks?: Subtask[];
   goal_id?: string;
+  department_id?: string;
+  is_admin_assigned?: boolean;
+  assigned_role?: string;
   verified_progress?: string;
   reported_progress?: string;
   verification_status?: string;

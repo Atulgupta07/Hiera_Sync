@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     # SMTP Email Configuration
     SMTP_EMAIL: str = os.getenv("SMTP_EMAIL", "")
     SMTP_PASSWORD: str = os.getenv("SMTP_PASSWORD", "")
+    TESSERACT_CMD: str = os.getenv("TESSERACT_CMD", r"C:\Program Files\Tesseract-OCR\tesseract.exe")
+    MAX_CALENDAR_PDF_BYTES: int = int(os.getenv("MAX_CALENDAR_PDF_BYTES", str(15 * 1024 * 1024))) # 15MB
+    MAX_CALENDAR_PDF_PAGES: int = int(os.getenv("MAX_CALENDAR_PDF_PAGES", "25"))
 
     class Config:
         env_file = ".env"

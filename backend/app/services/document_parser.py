@@ -1,207 +1,250 @@
 import os
 import re
+import io
+import shutil
 import logging
 from typing import Dict, Any, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
 
-def parse_document(file_path: str, filename: str) -> Dict[str, Any]:
-    """
-    Parses an uploaded academic calendar document (PDF, DOCX, XLSX/XLS)
-    and returns extracted text and structural metadata.
-    """
-    ext = os.path.splitext(filename)[1].lower()
-    text_content = ""
-    tables_data: List[List[str]] = []
+def get_tesseract_cmd() -> Optional[str]:
+    from app.config.settings import settings
+    # 1. Config / env
+    if settings.TESSERACT_CMD and os.path.exists(settings.TESSERACT_CMD):
+        return settings.TESSERACT_CMD
+    # 2. PATH resolution
+    found = shutil.which("tesseract")
+    if found:
+        return found
+    # 3. Common Windows locations
+    common_win = [
+        r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+        r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+        os.path.expanduser(r"~\AppData\Local\Tesseract-OCR\tesseract.exe")
+    ]
+    for p in common_win:
+        if os.path.exists(p):
+            return p
+    return None
 
+
+def validate_pdf_content(file_path: str, max_bytes: int = 15 * 1024 * 1024, max_pages: int = 25) -> Tuple[int, bool]:
+    """
+    Validates file signature, password encryption, and page bounds.
+    Returns (page_count, is_valid). Raises ValueError with details if invalid.
+    """
+    if not os.path.exists(file_path):
+        raise ValueError("File does not exist on disk.")
+
+    file_size = os.path.getsize(file_path)
+    if file_size == 0:
+        raise ValueError("Uploaded PDF document is empty (0 bytes).")
+    if file_size > max_bytes:
+        raise ValueError(f"Uploaded file exceeds size limit of {max_bytes // (1024 * 1024)}MB.")
+
+    with open(file_path, "rb") as f:
+        header = f.read(5)
+        if header != b"%PDF-":
+            raise ValueError("Invalid PDF format: file header signature is not a valid PDF.")
+
+    import fitz  # PyMuPDF
     try:
-        if ext == ".pdf":
-            text_content, tables_data = _parse_pdf(file_path)
-        elif ext in [".docx", ".doc"]:
-            text_content, tables_data = _parse_docx(file_path)
-        elif ext in [".xlsx", ".xls"]:
-            text_content, tables_data = _parse_xlsx(file_path)
-        elif ext in [".txt", ".csv"]:
-            text_content = _parse_text(file_path)
-        else:
-            raise ValueError(
-                f"Unsupported file format: {ext}. "
-                "Please upload a PDF, DOCX, or XLSX/XLS file."
-            )
+        doc = fitz.open(file_path)
     except Exception as e:
-        logger.error(f"Error parsing document {filename}: {e}")
-        # If parsing fails with specific library, attempt plain text fallback
-        if not text_content:
-            try:
-                text_content = _parse_text(file_path)
-            except Exception:
-                raise ValueError(f"Failed to read file contents: {str(e)}")
+        raise ValueError(f"Corrupted or invalid PDF file: {str(e)}")
 
-    if not text_content.strip():
-        raise ValueError(
-            "The uploaded document appears to be empty or contains no readable text."
-        )
+    if doc.is_encrypted:
+        doc.close()
+        raise ValueError("Password-protected or encrypted PDFs are not supported. Please remove the password and retry.")
 
-    return {
-        "filename": filename,
-        "extension": ext,
-        "text": text_content.strip(),
-        "tables": tables_data,
-        "size_bytes": os.path.getsize(file_path) if os.path.exists(file_path) else 0,
-    }
+    page_count = len(doc)
+    if page_count == 0:
+        doc.close()
+        raise ValueError("The uploaded PDF document contains no pages.")
+    if page_count > max_pages:
+        doc.close()
+        raise ValueError(f"PDF exceeds maximum page limit of {max_pages} pages (has {page_count} pages).")
+
+    doc.close()
+    return page_count, True
 
 
-# ---------------------------------------------------------------------------
-# OCR / PDF artifact sanitizer
-# Applied BEFORE the text is sent to Gemini so the LLM receives clean input.
-# ---------------------------------------------------------------------------
 def sanitize_ocr_artifacts(text: str) -> str:
     """
-    Cleans common OCR / pdfplumber extraction noise from institutional PDF tables:
-
-    1. Re-join ordinal superscripts that got split onto their own lines:
-       "10\\nth"  -> "10th"  |  "3\\nrd" -> "3rd"  |  "1\\nst" -> "1st"
-    2. Strip stray year fragments that appear at the start of a cell/line:
-       ",2026 Commencement" -> "Commencement"   |   ".2026 " -> ""
-    3. Remove isolated trailing commas or dots appended to dates:
-       "15 June, 2026," -> "15 June, 2026"
-    4. Collapse multiple blank lines to a single newline.
+    Cleans OCR and PDF extraction artifacts while preserving legitimate dates and text:
+    1. Re-joins superscript ordinals split across lines (e.g., '10\\nth' -> '10th')
+    2. Strips stray leading punctuation before numbers/words
+    3. Normalizes en-dash, em-dash, and hyphens
+    4. Cleans trailing punctuation on year tokens
+    5. Normalizes excessive whitespace
     """
-    # 1. Re-join split ordinal suffixes (superscript noise from PDF layout)
-    #    Pattern: digit(s) followed by newline then ordinal suffix (st|nd|rd|th)
-    text = re.sub(r'(\d+)\n(st|nd|rd|th)\b', r'\1\2', text, flags=re.IGNORECASE)
-
-    # 2. Remove leading stray year fragments like ",2026" or ".2026" at line start
-    text = re.sub(r'^[\.,]\s*20\d{2}\s+', '', text, flags=re.MULTILINE)
-
-    # 3. Strip trailing commas/dots after a year  e.g. "August, 2026,"
-    text = re.sub(r'(20\d{2})[,\.]+(\\s|$)', r'\1\2', text, flags=re.MULTILINE)
-
-    # 4. Collapse excessive blank lines
+    if not text:
+        return ""
+    # Ordinal re-joining
+    text = re.sub(r'(\d+)\s*\n\s*(st|nd|rd|th)\b', r'\1\2', text, flags=re.IGNORECASE)
+    # Normalize dash characters
+    text = text.replace('\u2013', '-').replace('\u2014', '-').replace('\u2212', '-')
+    # Remove isolated leading dots/commas before years
+    text = re.sub(r'(?m)^[\.,;]\s*(20\d{2})', r'\1', text)
+    # Remove stray trailing commas/dots right after 4-digit years in dates
+    text = re.sub(r'\b(20\d{2})[,.]+(\s|$)', r'\1\2', text)
+    # Collapse 3+ newlines to 2
     text = re.sub(r'\n{3,}', '\n\n', text)
-
     return text.strip()
 
 
-def _parse_pdf(file_path: str) -> Tuple[str, List[List[str]]]:
-    """
-    Extracts structured tables and text from PDF using pdfplumber,
-    with a robust fallback to pypdf.
-
-    Strategy:
-      - Attempt 1: pdfplumber — structured table extraction (preserves rows/cols)
-        plus plain-text fallback per page when no table is detected.
-      - Attempt 2: pypdf — plain page.extract_text() when pdfplumber is absent
-        or raises an exception.
-    The parsed_successfully flag gates the fallback so both paths never run
-    simultaneously and the function always returns a valid (str, list) tuple.
-    """
-    text_parts: List[str] = []
-    tables_data: List[List[str]] = []
-    parsed_successfully = False
-
-    # ── Attempt 1: pdfplumber ──────────────────────────────────────────────
+def _ocr_page_image(page, tesseract_cmd: Optional[str]) -> str:
+    """Renders a PyMuPDF page to an image and runs Tesseract OCR."""
+    if not tesseract_cmd:
+        logger.warning("Tesseract OCR not configured/available. Skipping OCR fallback.")
+        return ""
     try:
-        import pdfplumber  # noqa: PLC0415  (intentional lazy import for optional dep)
+        import pytesseract
+        from PIL import Image
+        pytesseract.pytesseract.tesseract_cmd = tesseract_cmd
 
-        with pdfplumber.open(file_path) as pdf:
-            for page_num, page in enumerate(pdf.pages, start=1):
-                page_header = f"--- Page {page_num} ---"
-                page_rows: List[str] = []
+        # Render at 150 dpi for fast, crisp OCR
+        pix = page.get_pixmap(dpi=150)
+        img_bytes = pix.tobytes("png")
+        image = Image.open(io.BytesIO(img_bytes))
 
-                # Structured table extraction (preserves row/column grouping)
-                tables = page.extract_tables() or []
-                for table in tables:
-                    for row in (table or []):
+        ocr_text = pytesseract.image_to_string(image, config="--psm 6")
+        return ocr_text or ""
+    except Exception as e:
+        logger.warning(f"OCR execution failed on page {page.number + 1}: {e}")
+        return ""
+
+
+def _parse_pdf_smart(file_path: str) -> Dict[str, Any]:
+    """
+    Multi-stage PDF extraction:
+    1. Validate content and page count limits.
+    2. Per-page PyMuPDF digital text extraction.
+    3. Per-page table extraction.
+    4. If digital text on a page is sparse (< 50 chars) or table structure is missed,
+       applies Tesseract OCR as a fallback.
+    5. Preserves page numbers, source methods, and row layouts.
+    """
+    from app.config.settings import settings
+    page_count, _ = validate_pdf_content(
+        file_path,
+        max_bytes=settings.MAX_CALENDAR_PDF_BYTES,
+        max_pages=settings.MAX_CALENDAR_PDF_PAGES
+    )
+
+    tess_cmd = get_tesseract_cmd()
+    import fitz
+
+    doc = fitz.open(file_path)
+    pages_result = []
+    combined_text_parts = []
+    all_tables: List[List[str]] = []
+
+    # Table extraction using pdfplumber if available
+    pdfplumber_doc = None
+    try:
+        import pdfplumber
+        pdfplumber_doc = pdfplumber.open(file_path)
+    except Exception as e:
+        logger.debug(f"pdfplumber not available for table extraction: {e}")
+
+    for page_idx in range(len(doc)):
+        page = doc[page_idx]
+        page_num = page_idx + 1
+        page_header = f"--- Page {page_num} ---"
+
+        digital_text = page.get_text("text").strip()
+        method_used = "DIGITAL_TEXT"
+        page_content = digital_text
+        page_tables_rows: List[List[str]] = []
+
+        if pdfplumber_doc and page_idx < len(pdfplumber_doc.pages):
+            try:
+                plum_page = pdfplumber_doc.pages[page_idx]
+                extracted_tables = plum_page.extract_tables() or []
+                for tbl in extracted_tables:
+                    for row in (tbl or []):
                         if row is None:
                             continue
-                        # Normalise cells: replace None with "" and strip whitespace
-                        cleaned_row = [
-                            str(cell).strip().replace("\n", " ")
-                            if cell is not None else ""
-                            for cell in row
+                        cleaned = [
+                            str(c).strip().replace("\n", " ") if c is not None else ""
+                            for c in row
                         ]
-                        non_empty = [c for c in cleaned_row if c]
-                        if not non_empty:
-                            continue
-                        row_str = " | ".join(cleaned_row).strip(" |")
-                        if row_str:
-                            tables_data.append(cleaned_row)
-                            page_rows.append(row_str)
+                        if any(cleaned):
+                            page_tables_rows.append(cleaned)
+                            all_tables.append(cleaned)
+            except Exception as e:
+                logger.debug(f"pdfplumber error on page {page_num}: {e}")
 
-                # Also grab raw page text (catches headers/footers outside tables)
-                raw_page_text = page.extract_text(x_tolerance=3, y_tolerance=3) or ""
-                if raw_page_text.strip():
-                    page_rows.append(raw_page_text.strip())
+        # OCR fallback condition: less than 50 non-whitespace characters
+        raw_char_count = len(re.sub(r'\s+', '', digital_text))
+        is_scanned = raw_char_count < 50
 
-                if page_rows:
-                    text_parts.append(page_header + "\n" + "\n".join(page_rows))
+        if is_scanned and tess_cmd:
+            ocr_text = _ocr_page_image(page, tess_cmd).strip()
+            if len(ocr_text) > raw_char_count:
+                method_used = "OCR"
+                page_content = ocr_text
+        elif not is_scanned and page_tables_rows:
+            method_used = "DIGITAL_TABLES"
 
-        if text_parts:
-            parsed_successfully = True
+        cleaned_page_text = sanitize_ocr_artifacts(page_content)
 
-    except ImportError:
-        logger.info("pdfplumber not installed; falling back to pypdf")
-    except Exception as e:
-        logger.warning(
-            f"pdfplumber extraction failed for {file_path}: {e}; falling back to pypdf"
-        )
+        page_lines = [page_header]
+        if page_tables_rows:
+            page_lines.append(f"[Table Rows Page {page_num}]")
+            for r in page_tables_rows:
+                page_lines.append(" | ".join(r))
+        if cleaned_page_text:
+            page_lines.append(cleaned_page_text)
 
-    # ── Attempt 2: pypdf fallback ──────────────────────────────────────────
-    if not parsed_successfully:
+        formatted_page = "\n".join(page_lines)
+        combined_text_parts.append(formatted_page)
+
+        pages_result.append({
+            "page_number": page_num,
+            "char_count": len(cleaned_page_text),
+            "method": method_used,
+            "text": cleaned_page_text,
+            "tables": page_tables_rows
+        })
+
+    if pdfplumber_doc:
         try:
-            from pypdf import PdfReader  # noqa: PLC0415
+            pdfplumber_doc.close()
+        except Exception:
+            pass
+    doc.close()
 
-            reader = PdfReader(file_path)
-            for page_num, page in enumerate(reader.pages, start=1):
-                page_header = f"--- Page {page_num} ---"
-                page_text = page.extract_text() or ""
-                if page_text.strip():
-                    text_parts.append(f"{page_header}\n{page_text}")
-
-        except ImportError:
-            logger.warning(
-                "pypdf not installed either; falling back to raw text read"
-            )
-            return sanitize_ocr_artifacts(_parse_text(file_path)), []
-        except Exception as e:
-            logger.error(
-                f"pypdf fallback extraction also failed for {file_path}: {e}"
-            )
-            return sanitize_ocr_artifacts(_parse_text(file_path)), []
-
-    raw_text = "\n\n".join(text_parts) if text_parts else ""
-    return sanitize_ocr_artifacts(raw_text), tables_data
+    full_text = "\n\n".join(combined_text_parts)
+    return {
+        "text": full_text,
+        "tables": all_tables,
+        "page_count": page_count,
+        "pages": pages_result
+    }
 
 
 def _parse_docx(file_path: str) -> Tuple[str, List[List[str]]]:
     """Extracts paragraphs and tables from DOCX using python-docx."""
     text_parts: List[str] = []
     tables_data: List[List[str]] = []
-
     try:
-        from docx import Document  # noqa: PLC0415
-
+        from docx import Document
         doc = Document(file_path)
         for para in doc.paragraphs:
             if para.text.strip():
                 text_parts.append(para.text.strip())
 
         for table in doc.tables:
-            table_rows: List[List[str]] = []
             for row in table.rows:
-                cells = [
-                    cell.text.strip().replace("\n", " ") for cell in row.cells
-                ]
+                cells = [cell.text.strip().replace("\n", " ") for cell in row.cells]
                 if any(cells):
-                    table_rows.append(cells)
+                    tables_data.append(cells)
                     text_parts.append(" | ".join([c for c in cells if c]))
-            if table_rows:
-                tables_data.extend(table_rows)
-
-    except ImportError:
-        logger.warning("python-docx not available, using raw text fallback")
+    except Exception as e:
+        logger.warning(f"python-docx error on {file_path}: {e}")
         return _parse_text(file_path), []
 
     return "\n".join(text_parts), tables_data
@@ -211,34 +254,21 @@ def _parse_xlsx(file_path: str) -> Tuple[str, List[List[str]]]:
     """Extracts rows and cells from Excel spreadsheet."""
     text_parts: List[str] = []
     tables_data: List[List[str]] = []
-
     try:
-        import openpyxl  # noqa: PLC0415
-
+        import openpyxl
         wb = openpyxl.load_workbook(file_path, data_only=True)
         for sheet_name in wb.sheetnames:
             sheet = wb[sheet_name]
             text_parts.append(f"=== Sheet: {sheet_name} ===")
             for row in sheet.iter_rows(values_only=True):
-                row_vals: List[str] = []
-                for val in row:
-                    if val is not None:
-                        val_str = str(val).strip()
-                        if " 00:00:00" in val_str:
-                            val_str = val_str.replace(" 00:00:00", "")
-                        row_vals.append(val_str)
-                    else:
-                        row_vals.append("")
+                row_vals = [str(val).strip().replace(" 00:00:00", "") if val is not None else "" for val in row]
+                while row_vals and not row_vals[-1]:
+                    row_vals.pop()
                 if any(row_vals):
-                    # Strip trailing empty cells
-                    while row_vals and not row_vals[-1]:
-                        row_vals.pop()
-                    if row_vals:
-                        tables_data.append(row_vals)
-                        text_parts.append(" | ".join(row_vals))
-
-    except ImportError:
-        logger.warning("openpyxl not available, using raw text fallback")
+                    tables_data.append(row_vals)
+                    text_parts.append(" | ".join(row_vals))
+    except Exception as e:
+        logger.warning(f"openpyxl error on {file_path}: {e}")
         return _parse_text(file_path), []
 
     return "\n".join(text_parts), tables_data
@@ -253,3 +283,43 @@ def _parse_text(file_path: str) -> str:
         except Exception:
             continue
     return ""
+
+
+def parse_document(file_path: str, filename: str) -> Dict[str, Any]:
+    """
+    Parses an uploaded academic calendar document (PDF, DOCX, XLSX/XLS, TXT)
+    and returns extracted text and structural metadata.
+    """
+    ext = os.path.splitext(filename)[1].lower()
+    text_content = ""
+    tables_data: List[List[str]] = []
+    page_count = 1
+    pages_meta = []
+
+    if ext == ".pdf":
+        pdf_res = _parse_pdf_smart(file_path)
+        text_content = pdf_res["text"]
+        tables_data = pdf_res["tables"]
+        page_count = pdf_res["page_count"]
+        pages_meta = pdf_res["pages"]
+    elif ext in [".docx", ".doc"]:
+        text_content, tables_data = _parse_docx(file_path)
+    elif ext in [".xlsx", ".xls"]:
+        text_content, tables_data = _parse_xlsx(file_path)
+    elif ext in [".txt", ".csv"]:
+        text_content = _parse_text(file_path)
+    else:
+        raise ValueError(f"Unsupported file format: {ext}. Please upload a PDF, DOCX, or XLSX/XLS file.")
+
+    if not text_content.strip():
+        raise ValueError("The uploaded document appears to be empty or contains no readable text.")
+
+    return {
+        "filename": filename,
+        "extension": ext,
+        "text": text_content.strip(),
+        "tables": tables_data,
+        "page_count": page_count,
+        "pages": pages_meta,
+        "size_bytes": os.path.getsize(file_path) if os.path.exists(file_path) else 0,
+    }

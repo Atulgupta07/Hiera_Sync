@@ -89,10 +89,40 @@ async def upload_institutional_calendar(
         logger.error(f"AI calendar extraction error for {filename}: {e}")
         extracted_events = []
 
-    # Format event items
+    from app.services.duplicate_detector import fetch_existing_events, check_duplicate_event
+    existing_events_list = fetch_existing_events(db)
+
+    # Format event items with duplicate detection and confidence aggregation
     items: List[InstitutionalEventItem] = []
+    high_conf = 0
+    med_conf = 0
+    low_conf = 0
+    dup_count = 0
+    tent_count = 0
+
     for idx, ev in enumerate(extracted_events):
-        items.append(InstitutionalEventItem(
+        cand_dict = {
+            "title": ev.get("title", "Untitled Activity"),
+            "start_date": ev.get("start_date") or "",
+            "end_date": ev.get("end_date") or ev.get("start_date") or "",
+            "category": ev.get("category") or "Teaching & Learning"
+        }
+        dup_info = check_duplicate_event(cand_dict, existing_events_list)
+        if dup_info["is_duplicate"]:
+            dup_count += 1
+
+        conf = float(ev.get("confidence", 0.95))
+        if conf >= 0.90:
+            high_conf += 1
+        elif conf >= 0.70:
+            med_conf += 1
+        else:
+            low_conf += 1
+
+        if ev.get("is_tentative"):
+            tent_count += 1
+
+        item_obj = InstitutionalEventItem(
             id=ev.get("id") or f"item_{idx + 1}",
             title=ev.get("title", "Untitled Activity"),
             date=ev.get("date") or ev.get("start_date") or "",
@@ -100,8 +130,22 @@ async def upload_institutional_calendar(
             end_date=ev.get("end_date") or ev.get("start_date") or "",
             category=ev.get("category") or "Teaching & Learning",
             description=ev.get("description", ""),
-            location=ev.get("location", "")
-        ))
+            location=ev.get("location", ""),
+            event_type=ev.get("event_type", "EVENT"),
+            date_precision=ev.get("date_precision", "EXACT"),
+            confidence=conf,
+            review_status="FLAGGED" if (dup_info["is_duplicate"] or conf < 0.75 or ev.get("is_tentative")) else "PENDING",
+            uncertainty_reason=dup_info["duplicate_reason"] or ev.get("uncertainty_reason"),
+            is_tentative=ev.get("is_tentative", False),
+            source_page=ev.get("source_page", 1),
+            source_text=ev.get("source_text", ""),
+            original_date_text=ev.get("original_date_text") or ev.get("date") or "",
+            is_duplicate=dup_info["is_duplicate"],
+            duplicate_of_id=dup_info["duplicate_of_id"],
+            duplicate_reason=dup_info["duplicate_reason"],
+            extraction_method=ev.get("extraction_method", "DIGITAL_TEXT")
+        )
+        items.append(item_obj)
 
     # Persist draft preview in Firestore
     draft_record = {
@@ -126,6 +170,7 @@ async def upload_institutional_calendar(
 
     logger.info(f"Successfully processed calendar document '{filename}' with {len(items)} events (Draft: {draft_id})")
 
+    pages_count = doc_data.get("page_count", 1)
     return InstitutionalCalendarUploadResponse(
         draft_id=draft_id,
         filename=filename,
@@ -134,7 +179,13 @@ async def upload_institutional_calendar(
         semester=semester,
         total_extracted=len(items),
         events=items,
-        message=f"Successfully extracted {len(items)} activities from {filename}. Ready for HOD review."
+        message=f"Successfully extracted {len(items)} activities from {filename}. Ready for HOD review.",
+        pages_processed=pages_count,
+        high_confidence_count=high_conf,
+        medium_confidence_count=med_conf,
+        low_confidence_count=low_conf,
+        duplicate_count=dup_count,
+        tentative_count=tent_count
     )
 
 @router.get("/draft/{draft_id}")

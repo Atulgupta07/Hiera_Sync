@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { eventsApi, employeesApi, aiApi } from "../api";
-import { EventResponse, EmployeeResponse } from "../types";
+import { EventResponse, EmployeeResponse, InstitutionalCalendarUploadResponse } from "../types";
+import { institutionalCalendarApi } from "../api/institutionalCalendar";
+import { CalendarReviewModal } from "../components/calendar/CalendarReviewModal";
 import { useAuth } from "../contexts/AuthContext";
 
 import FullCalendar from "@fullcalendar/react";
@@ -60,6 +62,8 @@ export default function CalendarPage() {
   const [error, setError] = useState("");
 
   const [showCreate, setShowCreate] = useState(false);
+  const [uploadingPdf, setUploadingPdf] = useState(false);
+  const [draftData, setDraftData] = useState<InstitutionalCalendarUploadResponse | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [selectedEvent, setSelectedEvent] = useState<EventResponse | null>(null);
 
@@ -363,12 +367,39 @@ export default function CalendarPage() {
           </p>
         </div>
 
-        <div className="header-actions">
+        <div className="header-actions flex items-center gap-3">
+          {isHodOrAdmin && (
+            <label className="flex items-center gap-2 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-semibold cursor-pointer shadow transition">
+              <span>??</span>
+              <span>{uploadingPdf ? "Analyzing Calendar PDF..." : "Upload Academic Calendar PDF"}</span>
+              <input
+                type="file"
+                accept=".pdf,.docx,.xlsx"
+                className="hidden"
+                disabled={uploadingPdf}
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  try {
+                    setUploadingPdf(true);
+                    const res = await institutionalCalendarApi.upload(file);
+                    setDraftData(res);
+                  } catch (err: any) {
+                    alert("PDF extraction failed: " + (err.message || "Unknown error"));
+                  } finally {
+                    setUploadingPdf(false);
+                    e.target.value = "";
+                  }
+                }}
+              />
+            </label>
+          )}
+
           <button
             className="create-event-button"
             onClick={() => openCreateModal("")}
           >
-            <span>＋</span>
+            <span>+</span>
             {isHodOrAdmin ? "Create Activity" : "Submit Activity Request"}
           </button>
         </div>
@@ -686,6 +717,18 @@ export default function CalendarPage() {
           </div>
         </div>
       )}
-    </div>
+    
+      {/* Institutional Calendar PDF Review Modal */}
+      {draftData && (
+        <CalendarReviewModal
+          draftData={draftData}
+          onClose={() => setDraftData(null)}
+          onPublished={async () => {
+            setDraftData(null);
+            await loadCalendar();
+          }}
+        />
+      )}
+</div>
   );
 }

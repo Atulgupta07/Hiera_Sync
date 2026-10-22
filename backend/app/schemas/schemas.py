@@ -60,6 +60,8 @@ class EmployeeUpdate(BaseModel):
     avatar_url: Optional[str] = None
     phone: Optional[str] = None
     whatsapp_enabled: Optional[bool] = None
+    department_id: Optional[str] = None
+    password: Optional[str] = None
 
 class ForgotPasswordRequest(BaseModel):
     email: EmailStr
@@ -209,6 +211,21 @@ class InstitutionalEventItem(BaseModel):
     description: Optional[str] = ""
     teaching_learning_notes: Optional[str] = ""
     location: Optional[str] = ""
+    
+    # Intelligent Calendar Reader extensions
+    event_type: Optional[str] = "EVENT"  # "EVENT", "DEADLINE", "HOLIDAY", "EXAMINATION"
+    date_precision: Optional[str] = "EXACT"  # "EXACT", "RANGE", "DEADLINE", "APPROXIMATE", "RECURRING"
+    confidence: Optional[float] = 0.95
+    review_status: Optional[str] = "PENDING"  # "PENDING", "APPROVED", "FLAGGED", "REJECTED"
+    uncertainty_reason: Optional[str] = None
+    is_tentative: Optional[bool] = False
+    source_page: Optional[int] = 1
+    source_text: Optional[str] = ""
+    original_date_text: Optional[str] = ""
+    is_duplicate: Optional[bool] = False
+    duplicate_of_id: Optional[str] = None
+    duplicate_reason: Optional[str] = None
+    extraction_method: Optional[str] = "DIGITAL_TEXT"  # "DIGITAL_TEXT", "DIGITAL_TABLES", "OCR", "AI_INTERPRETED"
 
 class InstitutionalCalendarUploadResponse(BaseModel):
     draft_id: str
@@ -219,6 +236,12 @@ class InstitutionalCalendarUploadResponse(BaseModel):
     total_extracted: int
     events: List[InstitutionalEventItem]
     message: str
+    pages_processed: Optional[int] = 1
+    high_confidence_count: Optional[int] = 0
+    medium_confidence_count: Optional[int] = 0
+    low_confidence_count: Optional[int] = 0
+    duplicate_count: Optional[int] = 0
+    tentative_count: Optional[int] = 0
 
 class InstitutionalCalendarPublishRequest(BaseModel):
     draft_id: Optional[str] = None
@@ -492,6 +515,9 @@ class TaskCreate(BaseModel):
     depends_on: Optional[List[str]] = Field(default_factory=list)
     dependency_status: Optional[str] = "READY"
     blocked_by: Optional[List[dict]] = Field(default_factory=list)
+    approval_status: Optional[str] = "NOT_REQUIRED"  # "NOT_REQUIRED", "PENDING", "APPROVED", "REJECTED"
+    approval_id: Optional[str] = None
+    approval_rejection_reason: Optional[str] = None
 
 class TaskUpdate(BaseModel):
     title: Optional[str] = None
@@ -515,6 +541,9 @@ class TaskUpdate(BaseModel):
     require_approval: Optional[bool] = None
     assigned_id: Optional[str] = None
     assignees: Optional[List[str]] = None
+    approval_status: Optional[str] = None
+    approval_id: Optional[str] = None
+    approval_rejection_reason: Optional[str] = None
     co_assignee_id: Optional[str] = None
     co_assignee_name: Optional[str] = None
     assignee_ids: Optional[List[str]] = None
@@ -561,6 +590,11 @@ class ApprovalCreate(BaseModel):
 class ApprovalUpdate(BaseModel):
     status: Optional[str] = None
     comments: Optional[str] = None
+
+
+class ApprovalOverrideRequest(BaseModel):
+    decision: str  # "APPROVE" or "REJECT"
+    reason: str
 
 class ApprovalResponse(ApprovalCreate):
     id: str

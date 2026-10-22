@@ -342,15 +342,36 @@ def _extract_rule_based(text: str) -> List[Dict[str, Any]]:
                 if dedup_key not in seen_keys:
                     seen_keys.add(dedup_key)
                     category = categorize_activity(activity_title, desc)
+                    from app.services.calendar_date_parser import interpret_date_text
+                    parsed_info = interpret_date_text(display_date or date_part if 'date_part' in locals() and date_part else line, academic_year)
+                    
+                    # Determine event_type
+                    ev_type = "EVENT"
+                    if "exam" in category.lower() or "assessment" in category.lower():
+                        ev_type = "EXAMINATION"
+                    elif "holiday" in category.lower():
+                        ev_type = "HOLIDAY"
+                    elif parsed_info.get("date_type") == "DEADLINE" or "deadline" in category.lower():
+                        ev_type = "DEADLINE"
+
                     events.append({
                         "id": f"draft_{event_idx}",
                         "title": activity_title,
-                        "date": display_date or start_date_str,
-                        "start_date": start_date_str,
-                        "end_date": end_date_str or start_date_str,
+                        "date": display_date or parsed_info.get("original_date_text") or start_date_str,
+                        "start_date": parsed_info.get("start_date") or start_date_str,
+                        "end_date": parsed_info.get("end_date") or end_date_str or start_date_str,
                         "category": category,
-                        "description": desc or f"Institutional {category} activity scheduled for {display_date or start_date_str}.",
-                        "location": ""
+                        "description": desc or f"Official {category} activity.",
+                        "location": "",
+                        "event_type": ev_type,
+                        "date_precision": parsed_info.get("date_precision", "EXACT"),
+                        "confidence": parsed_info.get("confidence", 0.95),
+                        "review_status": "PENDING",
+                        "uncertainty_reason": parsed_info.get("uncertainty_reason"),
+                        "is_tentative": parsed_info.get("is_tentative", False),
+                        "original_date_text": parsed_info.get("original_date_text") or display_date or start_date_str,
+                        "source_text": line,
+                        "extraction_method": "DIGITAL_TEXT"
                     })
                     event_idx += 1
 
