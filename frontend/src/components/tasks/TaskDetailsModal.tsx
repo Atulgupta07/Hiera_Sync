@@ -225,7 +225,7 @@ export default function TaskDetailsModal({
     }
   };
 
-  const handleReviewDecision = async (decision: 'APPROVE' | 'RECHECK' | 'REJECT') => {
+  const handleReviewDecision = async (decision: 'APPROVE' | 'RECHECK' | 'REJECT', acceptedProgress?: string) => {
     if ((decision === 'RECHECK' || decision === 'REJECT') && !adminRemarks.trim()) {
       alert(`Please enter remarks/reason for ${decision === 'RECHECK' ? 'revision request' : 'rejection'}.`);
       return;
@@ -233,9 +233,10 @@ export default function TaskDetailsModal({
 
     setUpdating(true);
     try {
-      await tasksApi.review(task.id, decision, adminRemarks);
+      const updated = await tasksApi.review(currentTask.id, decision, adminRemarks, acceptedProgress);
+      setCurrentTask(updated);
       setAdminRemarks("");
-      onUpdate();
+      onUpdate(updated);
       onClose();
     } catch (err: any) {
       alert("Review action failed: " + (err.message || "Unknown error"));
@@ -289,7 +290,10 @@ export default function TaskDetailsModal({
   const verifiedProgress = currentTask.verified_progress || currentTask.progress || '0%';
   const reportedProgress = currentTask.reported_progress || currentTask.progress || '0%';
   const isPendingVerification = currentTask.verification_status === 'PENDING' || currentTask.status === 'Awaiting Approval';
-  const isBlocked = (currentTask.dependency_status === 'BLOCKED' || depData.dependency_status === 'BLOCKED') && currentTask.status !== 'Completed' && currentTask.status !== 'COMPLETED';
+  const isVerifiedApproved = (currentTask.verification_status || '').toUpperCase() === 'APPROVED';
+  const isTaskCompleted = ['COMPLETED', 'COMPLETE'].includes((currentTask.status || '').toUpperCase());
+  const isCreationPending = (currentTask.approval_status || '').toUpperCase() === 'PENDING' || currentTask.status === 'Pending Approval';
+  const isBlocked = (currentTask.dependency_status === 'BLOCKED' || depData.dependency_status === 'BLOCKED') && !isTaskCompleted;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-slate-900/60 backdrop-blur-xs">
@@ -307,13 +311,24 @@ export default function TaskDetailsModal({
                 {currentTask.category || "Task"}
               </span>
               <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${
-                currentTask.status === 'Completed' || currentTask.status === 'COMPLETED' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
-                currentTask.status === 'Awaiting Approval' ? 'bg-purple-50 text-purple-700 border-purple-200' :
+                isTaskCompleted ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
+                currentTask.status === 'Awaiting Approval' || currentTask.status === 'Pending Approval' ? 'bg-purple-50 text-purple-700 border-purple-200' :
                 currentTask.status === 'REVISION_REQUIRED' || currentTask.status === 'REJECTED' ? 'bg-rose-50 text-rose-700 border-rose-200' :
                 'bg-blue-50 text-blue-700 border-blue-200'
               }`}>
                 {currentTask.status}
               </span>
+              {isVerifiedApproved && (
+                <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center gap-1">
+                  <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                  {isTaskCompleted ? 'Approved' : `Approved (${verifiedProgress})`}
+                </span>
+              )}
+              {!isVerifiedApproved && isPendingVerification && (
+                <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">
+                  Pending Verification
+                </span>
+              )}
               <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${
                 currentTask.priority === 'High' || currentTask.priority === 'HIGH' ? 'bg-red-50 text-red-700 border-red-200' : 'bg-slate-100 text-slate-700 border-slate-200'
               }`}>
@@ -877,9 +892,26 @@ export default function TaskDetailsModal({
                         <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800 flex items-center gap-1.5">
                           {isAdmin ? "🏛️ Administrator Verification Action" : "📋 HOD Verification Action"}
                         </h4>
-                        <p className="text-[11px] text-slate-500 leading-snug">
-                          Review evidence, reported progress ({reportedProgress}), and submitted reports before sign-off.
-                        </p>
+
+                        {isTaskCompleted ? (
+                          <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-semibold flex items-center gap-1.5">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                            <span>
+                              Approved & Completed (100%){currentTask.verified_by ? ` by ${currentTask.verified_by}` : ""}.
+                            </span>
+                          </div>
+                        ) : isVerifiedApproved && !isPendingVerification ? (
+                          <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-semibold flex items-center gap-1.5">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                            <span>
+                              Milestone Approved ({verifiedProgress} Verified). Click below to approve final 100% completion.
+                            </span>
+                          </div>
+                        ) : (
+                          <p className="text-[11px] text-slate-500 leading-snug">
+                            Review evidence, reported progress ({reportedProgress}), and submitted reports before sign-off.
+                          </p>
+                        )}
 
                         <div>
                           <label className="block text-[11px] font-medium text-slate-600 mb-1">Feedback / Decision Remarks</label>
@@ -892,14 +924,39 @@ export default function TaskDetailsModal({
                         </div>
 
                         <div className="flex flex-col gap-2 pt-1">
-                          <button
-                            type="button"
-                            onClick={() => handleReviewDecision('APPROVE')}
-                            disabled={updating}
-                            className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition shadow-sm"
-                          >
-                            <CheckCircle2 className="w-4 h-4" /> Approve & Confirm Verified
-                          </button>
+                          {isCreationPending ? (
+                            <button
+                              type="button"
+                              onClick={() => handleReviewDecision('APPROVE')}
+                              disabled={updating}
+                              className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition shadow-sm"
+                            >
+                              <CheckCircle2 className="w-4 h-4" /> Approve & Activate Task
+                            </button>
+                          ) : (
+                            <>
+                              {isPendingVerification && reportedProgress !== '100%' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleReviewDecision('APPROVE', reportedProgress)}
+                                  disabled={updating}
+                                  className="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition shadow-sm"
+                                >
+                                  <CheckCircle2 className="w-4 h-4" /> Approve Milestone ({reportedProgress})
+                                </button>
+                              )}
+                              {!isTaskCompleted && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleReviewDecision('APPROVE', '100%')}
+                                  disabled={updating}
+                                  className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition shadow-sm"
+                                >
+                                  <CheckCircle2 className="w-4 h-4" /> Approve & Confirm Completed (100%)
+                                </button>
+                              )}
+                            </>
+                          )}
                           <div className="grid grid-cols-2 gap-2">
                             <button
                               type="button"

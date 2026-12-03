@@ -945,26 +945,69 @@ def review_task(
             )
 
     now_iso = datetime.utcnow().isoformat()
+    is_creation_approval_pending = (
+        (existing_data.get("approval_status") or "").upper() == "PENDING"
+        or existing_data.get("status") == "Pending Approval"
+    )
+    linked_approval_id = existing_data.get("approval_id")
+
     if decision == "APPROVE":
-        # Progress can be set to reported_progress or 100% if completed
-        target_progress = existing_data.get("reported_progress") or existing_data.get("progress") or "100%"
-        # If target progress is 100%, mark Completed, else IN_PROGRESS with verified progress
-        is_all_done = (target_progress == "100%")
-        update_data = {
-            "status": "COMPLETED" if is_all_done else "IN_PROGRESS",
-            "progress": target_progress,
-            "verified_progress": target_progress,
-            "reported_progress": target_progress,
-            "verification_status": "APPROVED",
-            "verified_by": current_user.name,
-            "verified_at": now_iso,
-            "rejection_reason": None
-        }
-        notif_type = "TASK_APPROVED"
-        notif_title = "Work Verified & Approved"
-        notif_msg = f"Task Approved: Work on '{task_title}' verified by HOD ({target_progress})."
-        notif_icon = "🟢"
-        notif_priority = "Low"
+        if is_creation_approval_pending:
+            target_progress = existing_data.get("verified_progress") or existing_data.get("progress") or "0%"
+            update_data = {
+                "approval_status": "APPROVED",
+                "is_active": True,
+                "status": "IN_PROGRESS" if target_progress not in ("0%", "0", "") else "TODO",
+                "verification_status": "APPROVED",
+                "approved_by": current_user.id,
+                "approved_at": now_iso,
+                "verified_by": current_user.name,
+                "verified_at": now_iso,
+                "rejection_reason": None,
+            }
+            if linked_approval_id:
+                try:
+                    db.collection("approvals").document(linked_approval_id).update({
+                        "status": "Approved",
+                        "reviewed_at": now_iso,
+                        "reviewed_by": current_user.id,
+                        "reviewer_name": current_user.name,
+                    })
+                except Exception as e:
+                    logger.warning(f"Failed to sync approval {linked_approval_id}: {e}")
+            notif_type = "TASK_APPROVED"
+            notif_title = "Task Approved & Activated"
+            notif_msg = f"Task '{task_title}' has been approved by {current_user.name}."
+            notif_icon = "🟢"
+            notif_priority = "Low"
+        else:
+            if review_in.accepted_progress:
+                raw_prog = review_in.accepted_progress.strip()
+                if not raw_prog.endswith("%"):
+                    raw_prog = f"{raw_prog}%"
+                target_progress = raw_prog
+            elif (existing_data.get("verification_status") or "").upper() == "PENDING" and existing_data.get("reported_progress"):
+                target_progress = existing_data["reported_progress"]
+            else:
+                # If no higher pending progress claim exists (or already verified < 100%), approve completes the task
+                target_progress = "100%"
+
+            is_all_done = (target_progress == "100%")
+            update_data = {
+                "status": "COMPLETED" if is_all_done else "IN_PROGRESS",
+                "progress": target_progress,
+                "verified_progress": target_progress,
+                "reported_progress": target_progress,
+                "verification_status": "APPROVED",
+                "verified_by": current_user.name,
+                "verified_at": now_iso,
+                "rejection_reason": None
+            }
+            notif_type = "TASK_APPROVED"
+            notif_title = "Work Verified & Approved"
+            notif_msg = f"Task Approved: Work on '{task_title}' verified by {current_user.name} ({target_progress})."
+            notif_icon = "🟢"
+            notif_priority = "Low"
 
     elif decision == "RECHECK":
         if not remarks:
@@ -999,6 +1042,20 @@ def review_task(
             "verified_at": now_iso,
             "rejection_reason": remarks
         }
+        if is_creation_approval_pending:
+            update_data["approval_status"] = "REJECTED"
+            update_data["is_active"] = False
+            if linked_approval_id:
+                try:
+                    db.collection("approvals").document(linked_approval_id).update({
+                        "status": "Rejected",
+                        "comments": remarks,
+                        "reviewed_at": now_iso,
+                        "reviewed_by": current_user.id,
+                        "reviewer_name": current_user.name,
+                    })
+                except Exception as e:
+                    logger.warning(f"Failed to sync rejected approval {linked_approval_id}: {e}")
         notif_type = "TASK_REJECTED"
         notif_title = "Task Rejected"
         notif_msg = f"Task Rejected: '{task_title}' was rejected. Reason: '{remarks}'. Please re-attempt this work."
@@ -1023,7 +1080,7 @@ def review_task(
         db.collection('task_comments').document(comment_id).set(comment_data)
 
     if decision == "APPROVE":
-        record_task_activity(db, task_id, 'APPROVED', current_user.id, current_user.name, description='Approved by HOD', prev_val=existing_data.get('status'), new_val='Completed')
+        record_task_activity(db, task_id, 'APPROVED', current_user.id, current_user.name, description=f'Approved by {current_user.name}', prev_val=existing_data.get('status'), new_val=update_data.get('status', 'COMPLETED'))
     elif decision == "RECHECK":
         record_task_activity(db, task_id, 'REOPENED', current_user.id, current_user.name, description=f'Reopened for revision: {remarks}', prev_val=existing_data.get('status'), new_val='REVISION_REQUIRED')
     elif decision == "REJECT":
@@ -1057,7 +1114,7 @@ def review_task(
     updated_data = doc_ref.get().to_dict()
 
     # If this task reached 100% verified or COMPLETED, unblock downstream dependent tasks
-    is_now_complete = (target_progress == "100%" or update_data.get("status") in ["Completed", "COMPLETED"])
+    is_now_complete = (update_data.get("verified_progress") == "100%" or update_data.get("status") in ["Completed", "COMPLETED"])
     if is_now_complete:
         dept_id = existing_data.get("department_id")
         dep_query = db.collection('tasks')
