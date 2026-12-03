@@ -1,4 +1,4 @@
-import { useNavigate, Link } from "react-router-dom";
+import { useNavigate, useLocation, Link } from "react-router-dom";
 import { useState, FormEvent } from "react";
 import { useAuth } from "../../contexts/AuthContext";
 import { authApi } from "../../api";
@@ -21,7 +21,9 @@ import "./Login.css";
 
 export default function Login() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { login } = useAuth();
+  const routeState = (location.state as { message?: string; emailVerificationWarning?: boolean } | null) || null;
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -52,7 +54,7 @@ export default function Login() {
 
     try {
       await login({
-        email: email.trim(),
+        email: email.trim().toLowerCase(),
         password,
         account_type: roleIntent,
         rememberMe,
@@ -60,7 +62,7 @@ export default function Login() {
 
       navigate("/dashboard");
     } catch (err: any) {
-      setError(err.message || "Failed to log in");
+      setError(typeof err?.message === "string" ? err.message : "Failed to log in");
       // Clear password on failed login
       setPassword("");
     } finally {
@@ -80,7 +82,7 @@ export default function Login() {
     setForgotSuccess(null);
 
     try {
-      const res: any = await authApi.forgotPassword({ email: forgotEmail.trim() });
+      const res: any = await authApi.forgotPassword({ email: forgotEmail.trim().toLowerCase() });
       setForgotSuccess(res?.message || `A password reset link has been dispatched to ${forgotEmail}. Please check your email inbox.`);
     } catch (err: any) {
       setForgotError(err.message || "Failed to send password reset email.");
@@ -224,6 +226,19 @@ export default function Login() {
                 Sign in to access your HieraSync academic workspace.
               </p>
             </div>
+
+            {/* Registration / Status Notice */}
+            {!error && routeState?.message && (
+              <div
+                className={
+                  routeState.emailVerificationWarning
+                    ? "mb-4 p-3 bg-amber-50 border border-amber-200 text-amber-800 text-xs rounded-xl flex items-center gap-2"
+                    : "mb-4 p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-xl flex items-center gap-2"
+                }
+              >
+                <span>{routeState.message}</span>
+              </div>
+            )}
 
             {/* Error Notification */}
             {error && (

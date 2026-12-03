@@ -38,13 +38,18 @@ export default function Register() {
     setLoading(true);
     
     try {
-      await authApi.register({
-        name: formData.name,
-        email: formData.email,
+      const createdUser = await authApi.register({
+        name: formData.name.trim(),
+        email: formData.email.trim().toLowerCase(),
         password: formData.password,
         role: formData.role, // Pass selected role
       });
-      navigate("/login", { state: { message: "Registration successful! Please log in." } });
+      navigate("/login", {
+        state: {
+          message: createdUser?.message || "Registration successful! Please log in.",
+          emailVerificationWarning: createdUser?.email_verification_sent === false,
+        },
+      });
     } catch (err: any) {
       setError(err.message || "Registration failed. Please try again.");
     } finally {

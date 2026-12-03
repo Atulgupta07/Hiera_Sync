@@ -20,13 +20,16 @@ export const ProtectedRoute = ({ allowedRoles }: { allowedRoles?: string[] }) =>
     return <Navigate to="/login" replace />;
   }
 
-  if (user.status === "PENDING") {
+  const normalizedStatus = (user.status || '').trim().toUpperCase();
+  const normalizedRole = (user.role || '').trim().toUpperCase();
+
+  if (normalizedStatus === "PENDING") {
     // If pending, they can only view a specific pending page (e.g. /join-department).
     // Allow them to navigate to join-department, otherwise block.
     if (location.pathname !== '/join-department') {
        return <Navigate to="/join-department" replace />;
     }
-  } else if (user.status !== "ACTIVE") {
+  } else if (normalizedStatus !== "ACTIVE") {
     return (
       <div className="flex h-screen w-screen items-center justify-center bg-slate-100">
         <div className="text-rose-600 bg-white p-8 rounded-xl shadow-xl text-center">
@@ -37,7 +40,7 @@ export const ProtectedRoute = ({ allowedRoles }: { allowedRoles?: string[] }) =>
     );
   } else if (!user.department_id) {
     // ACTIVE users without a department must create or join one
-    if (['HOD', 'ADMIN'].includes(user.role)) {
+    if (['HOD', 'ADMIN', 'PRINCIPAL'].includes(normalizedRole)) {
       if (location.pathname !== '/create-department') {
         return <Navigate to="/create-department" replace />;
       }
@@ -48,7 +51,7 @@ export const ProtectedRoute = ({ allowedRoles }: { allowedRoles?: string[] }) =>
     }
   }
 
-  if (allowedRoles && !allowedRoles.includes(user.role)) {
+  if (allowedRoles && !allowedRoles.map((r) => r.toUpperCase()).includes(normalizedRole)) {
     return (
       <div className="flex h-screen w-screen items-center justify-center bg-slate-100">
         <div className="text-rose-600 bg-white p-8 rounded-xl shadow-xl text-center">

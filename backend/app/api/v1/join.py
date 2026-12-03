@@ -6,7 +6,9 @@ from datetime import datetime
 from app.database.session import get_db
 from app.schemas.schemas import JoinRequestCreate, JoinRequestResponse
 from app.auth.permissions import get_current_active_user, get_current_user
+from app.auth.helpers import normalize_email
 from app.models.models import User, RoleEnum
+from app.utils.cache import user_cache
 from google.cloud.firestore_v1.base_query import FieldFilter
 
 router = APIRouter()
@@ -73,6 +75,7 @@ def submit_join_request(
         "department_id": dept_data['id'],
         "status": "ACTIVE"
     })
+    user_cache.delete(normalize_email(current_user.email))
 
     # Notify admin
     send_notification(db, dept_data['hod_id'], "New Faculty Joined", f"{current_user.name} has joined your department.", "SYSTEM_ALERT")
@@ -172,6 +175,8 @@ def approve_request(
         "department_id": req_data['department_id'],
         "status": "ACTIVE"
     })
+    if req_data.get('faculty_email'):
+        user_cache.delete(normalize_email(req_data['faculty_email']))
 
     # Send Notification to faculty user with target_route
     send_notification(
