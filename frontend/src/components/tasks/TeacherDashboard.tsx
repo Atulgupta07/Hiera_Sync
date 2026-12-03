@@ -2,8 +2,9 @@ import { useState, useEffect } from "react";
 import { tasksApi, aiApi } from "../../api";
 import { TaskResponse, AIPriorityItem } from "../../types";
 import { useAuth } from "../../contexts/AuthContext";
-import { CheckCircle, Clock, AlertCircle, PlayCircle, Calendar as CalendarIcon, AlignJustify, GitCommit, ChevronRight } from "lucide-react";
+import { CheckCircle, Clock, AlertCircle, PlayCircle, Calendar as CalendarIcon, AlignJustify, GitCommit, ChevronRight, Plus, Pencil } from "lucide-react";
 import TaskDetailsModal from "./TaskDetailsModal";
+import CreateTaskModal from "./CreateTaskModal";
 import { TaskCalendarView, TaskTimelineView } from "./TaskViews";
 
 export default function TeacherDashboard() {
@@ -11,11 +12,12 @@ export default function TeacherDashboard() {
   const [tasks, setTasks] = useState<TaskResponse[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  // const [updating, setUpdating] = useState<string | null>(null);
   const [aiPriorities, setAiPriorities] = useState<AIPriorityItem[]>([]);
-  
+
   const [currentView, setCurrentView] = useState<"LIST" | "CALENDAR" | "TIMELINE">("LIST");
   const [selectedTask, setSelectedTask] = useState<TaskResponse | null>(null);
+  const [openInEditMode, setOpenInEditMode] = useState(false);
+  const [showCreateModal, setShowCreateModal] = useState(false);
 
   useEffect(() => {
     fetchData();
@@ -26,12 +28,12 @@ export default function TeacherDashboard() {
       setLoading(true);
       const data = await tasksApi.getAll();
       setTasks(data);
-      
+
       try {
-         const aiData = await aiApi.getDashboardSummary();
-         if(aiData?.teacher_priorities) {
-            setAiPriorities(aiData.teacher_priorities);
-         }
+        const aiData = await aiApi.getDashboardSummary();
+        if (aiData?.teacher_priorities) {
+          setAiPriorities(aiData.teacher_priorities);
+        }
       } catch (e) {}
     } catch (err: any) {
       setError(err.message || "Failed to load tasks");
@@ -40,20 +42,38 @@ export default function TeacherDashboard() {
     }
   };
 
-  // updateProgress removed in favor of HOD verification workflow
+  const canTeacherEditTask = (task: TaskResponse) => {
+    const isCreator = task.creator_id === user?.id;
+    if (!isCreator) return false;
+    const approvalStatus = (task.approval_status || "").toUpperCase();
+    return (
+      ["PENDING", "REJECTED", "REVISION_REQUIRED"].includes(approvalStatus) ||
+      task.status === "Pending Approval" ||
+      task.is_active === false
+    );
+  };
 
   if (loading) return <div className="p-8 text-center text-slate-500">Loading your tasks...</div>;
 
-  const pendingCount = tasks.filter(t => t.status === "Pending").length;
+  const pendingCount = tasks.filter(t => t.status === "Pending" || t.status === "Pending Approval").length;
   const inProgressCount = tasks.filter(t => t.status === "In Progress").length;
   const completedCount = tasks.filter(t => t.status === "Completed" || t.status === "Awaiting Approval").length;
   const overdueCount = tasks.filter(t => t.risk_level === "HIGH" && t.status !== "Completed" && t.status !== "Awaiting Approval").length;
 
   return (
     <div className="p-8 font-sans">
-      <div className="mb-8">
-        <h1 className="text-3xl font-bold text-slate-800">Welcome, {user?.name.split(' ')[0]} 👋</h1>
-        <p className="text-slate-500 mt-1">Here are your assigned tasks and priorities.</p>
+      <div className="mb-8 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-bold text-slate-800">Welcome, {user?.name.split(' ')[0]} 👋</h1>
+          <p className="text-slate-500 mt-1">Here are your assigned tasks and priorities.</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowCreateModal(true)}
+          className="bg-indigo-600 text-white px-4 py-2.5 rounded-lg font-medium shadow-sm hover:bg-indigo-700 flex items-center gap-2 self-start sm:self-auto"
+        >
+          <Plus className="w-4 h-4" /> Create Student Task
+        </button>
       </div>
 
       {error && <div className="bg-red-50 text-red-600 p-4 rounded-xl mb-6">{error}</div>}
@@ -99,7 +119,7 @@ export default function TeacherDashboard() {
                    </button>
                 </div>
               </div>
-              
+
               {tasks.length === 0 ? (
                  <div className="p-8 text-center text-slate-500">You don't have any tasks assigned yet.</div>
               ) : (
@@ -114,13 +134,21 @@ export default function TeacherDashboard() {
                             <th className="px-6 py-4">Deadline</th>
                             <th className="px-6 py-4">Status</th>
                             <th className="px-6 py-4 w-48">Progress</th>
+                            <th className="px-6 py-4">Actions</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
                           {tasks.map(task => {
-                            // const hasSubtasks = task.subtasks && task.subtasks.length > 0;
+                            const editableBeforeApproval = canTeacherEditTask(task);
                             return (
-                            <tr key={task.id} className="hover:bg-slate-50/50 transition cursor-pointer" onClick={() => setSelectedTask(task)}>
+                            <tr
+                              key={task.id}
+                              className="hover:bg-slate-50/50 transition cursor-pointer"
+                              onClick={() => {
+                                setOpenInEditMode(false);
+                                setSelectedTask(task);
+                              }}
+                            >
                               <td className="px-6 py-4">
                                 <div className="font-bold text-slate-800 flex items-center gap-2">
                                    {task.title}
@@ -130,8 +158,8 @@ export default function TeacherDashboard() {
                               </td>
                               <td className="px-6 py-4">
                                 <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border ${
-                                  task.priority === 'High' ? 'bg-red-50 text-red-700 border-red-200' : 
-                                  task.priority === 'Medium' ? 'bg-amber-50 text-amber-700 border-amber-200' : 
+                                  task.priority === 'High' ? 'bg-red-50 text-red-700 border-red-200' :
+                                  task.priority === 'Medium' ? 'bg-amber-50 text-amber-700 border-amber-200' :
                                   'bg-blue-50 text-blue-700 border-blue-200'
                                 }`}>
                                   {task.priority || "Medium"}
@@ -146,14 +174,20 @@ export default function TeacherDashboard() {
                                 <span className={`inline-flex items-center px-2.5 py-1 rounded-md text-xs font-semibold ${
                                   task.status === 'Completed' ? 'bg-emerald-100 text-emerald-700' :
                                   task.status === 'In Progress' ? 'bg-blue-100 text-blue-700' :
-                                  task.status === 'Awaiting Approval' ? 'bg-purple-100 text-purple-700' :
+                                  task.status === 'Awaiting Approval' || task.status === 'Pending Approval' ? 'bg-purple-100 text-purple-700' :
                                   'bg-slate-100 text-slate-700'
                                 }`}>
                                   {task.status || "Pending"}
                                 </span>
                               </td>
                               <td className="px-6 py-4" onClick={e => e.stopPropagation()}>
-                                <div className="flex flex-col gap-1 cursor-pointer" onClick={() => setSelectedTask(task)}>
+                                <div
+                                  className="flex flex-col gap-1 cursor-pointer"
+                                  onClick={() => {
+                                    setOpenInEditMode(false);
+                                    setSelectedTask(task);
+                                  }}
+                                >
                                   <div className="flex items-center justify-between text-xs">
                                     <span className="font-bold text-slate-700">{task.verified_progress || task.progress || '0%'}</span>
                                     {task.verification_status === 'PENDING' && (
@@ -167,6 +201,21 @@ export default function TeacherDashboard() {
                                   </div>
                                 </div>
                               </td>
+                              <td className="px-6 py-4" onClick={(e) => e.stopPropagation()}>
+                                {editableBeforeApproval && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenInEditMode(true);
+                                      setSelectedTask(task);
+                                    }}
+                                    className="px-2.5 py-1 bg-indigo-50 text-indigo-700 border border-indigo-200 rounded text-xs font-semibold hover:bg-indigo-100 inline-flex items-center gap-1"
+                                    title="Modify task before HOD approval"
+                                  >
+                                    <Pencil className="w-3 h-3" /> Edit
+                                  </button>
+                                )}
+                              </td>
                             </tr>
                           )})}
                         </tbody>
@@ -174,8 +223,24 @@ export default function TeacherDashboard() {
                     </div>
                   )}
 
-                  {currentView === "CALENDAR" && <TaskCalendarView tasks={tasks} onTaskClick={setSelectedTask} />}
-                  {currentView === "TIMELINE" && <TaskTimelineView tasks={tasks} onTaskClick={setSelectedTask} />}
+                  {currentView === "CALENDAR" && (
+                    <TaskCalendarView
+                      tasks={tasks}
+                      onTaskClick={(t) => {
+                        setOpenInEditMode(false);
+                        setSelectedTask(t);
+                      }}
+                    />
+                  )}
+                  {currentView === "TIMELINE" && (
+                    <TaskTimelineView
+                      tasks={tasks}
+                      onTaskClick={(t) => {
+                        setOpenInEditMode(false);
+                        setSelectedTask(t);
+                      }}
+                    />
+                  )}
                 </>
               )}
             </div>
@@ -219,10 +284,13 @@ export default function TeacherDashboard() {
                           </li>
                         ))}
                       </ul>
-                      <button 
+                      <button
                         onClick={() => {
                           const matched = tasks.find(t => t.id === item.task_id);
-                          if (matched) setSelectedTask(matched);
+                          if (matched) {
+                            setOpenInEditMode(false);
+                            setSelectedTask(matched);
+                          }
                         }}
                         className="text-xs font-semibold text-indigo-600 hover:text-indigo-700 flex items-center gap-1"
                       >
@@ -236,15 +304,33 @@ export default function TeacherDashboard() {
          </div>
       </div>
 
+      {showCreateModal && (
+        <CreateTaskModal
+          onClose={() => setShowCreateModal(false)}
+          onSuccess={() => {
+            setShowCreateModal(false);
+            fetchData();
+          }}
+        />
+      )}
+
       {selectedTask && (
-        <TaskDetailsModal 
-          task={selectedTask} 
-          role="FACULTY" 
+        <TaskDetailsModal
+          task={selectedTask}
+          role={user?.role || "FACULTY"}
+          initialEditMode={openInEditMode}
           onClose={() => {
             setSelectedTask(null);
+            setOpenInEditMode(false);
             fetchData();
-          }} 
-          onUpdate={fetchData} 
+          }}
+          onUpdate={(updatedTask) => {
+            if (updatedTask) {
+              setSelectedTask(updatedTask);
+              setTasks(prev => prev.map(t => t.id === updatedTask.id ? updatedTask : t));
+            }
+            fetchData();
+          }}
         />
       )}
     </div>

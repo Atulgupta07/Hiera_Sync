@@ -1,7 +1,8 @@
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from typing import Optional, List
 from datetime import datetime
 from app.models.models import RoleEnum, PriorityEnum, TaskStatusEnum
+from app.auth.helpers import normalize_email, normalize_role
 
 # User Schemas
 class UserBase(BaseModel):
@@ -20,12 +21,25 @@ class UserBase(BaseModel):
     section: Optional[str] = None
     semester: Optional[str] = None
 
+    @field_validator("email", mode="before")
+    @classmethod
+    def _normalize_email(cls, v):
+        return normalize_email(v) if isinstance(v, str) else v
+
+    @field_validator("role", mode="before")
+    @classmethod
+    def _normalize_role(cls, v):
+        return normalize_role(v) if isinstance(v, str) else v
+
 class UserCreate(UserBase):
     password: str
 
 class UserResponse(UserBase):
     id: str
     status: str
+    email_verified: Optional[bool] = None
+    email_verification_sent: Optional[bool] = None
+    message: Optional[str] = None
     
     class Config:
         from_attributes = True
@@ -34,6 +48,11 @@ class LoginRequest(BaseModel):
     email: EmailStr
     password: str
     account_type: str
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _normalize_email(cls, v):
+        return normalize_email(v) if isinstance(v, str) else v
 
 class LoginResponse(BaseModel):
     access_token: str
@@ -65,6 +84,11 @@ class EmployeeUpdate(BaseModel):
 
 class ForgotPasswordRequest(BaseModel):
     email: EmailStr
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _normalize_email(cls, v):
+        return normalize_email(v) if isinstance(v, str) else v
 
 # Token Schemas
 class Token(BaseModel):

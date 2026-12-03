@@ -290,12 +290,17 @@ def get_tasks(
         dept_docs = []
         if current_user.department_id:
             dept_docs = list(db.collection('tasks').where(filter=FieldFilter('department_id', '==', current_user.department_id)).stream())
-        # Also include tasks assigned directly to HOD (e.g. from Admin)
+        # Also include tasks assigned directly to HOD (e.g. from Admin, single or multi-assignee)
         hod_assigned_docs = list(db.collection('tasks').where(filter=FieldFilter('assigned_id', '==', current_user.id)).stream())
-        
+        hod_multi_docs = []
+        try:
+            hod_multi_docs = list(db.collection('tasks').where(filter=FieldFilter('assignee_ids', 'array_contains', current_user.id)).stream())
+        except Exception:
+            hod_multi_docs = []
+
         seen_ids = set()
         all_raw_tasks = []
-        for doc in (dept_docs + hod_assigned_docs):
+        for doc in (dept_docs + hod_assigned_docs + hod_multi_docs):
             t_data = doc.to_dict()
             t_id = t_data.get('id', doc.id)
             if t_id not in seen_ids:
@@ -621,11 +626,13 @@ def update_task(
     existing_data = doc.to_dict()
     creator_id = existing_data.get("creator_id")
     dept_id = existing_data.get("department_id")
-    
+
+    user_role_str = (current_user.role.value if hasattr(current_user.role, 'value') else str(current_user.role)).upper()
     is_owner = (creator_id == current_user.id)
-    is_admin = (current_user.role == RoleEnum.ADMIN)
-    is_hod = (current_user.role == RoleEnum.HOD)
-    
+    is_admin = (user_role_str == "ADMIN")
+    is_hod = (user_role_str == "HOD")
+    is_teacher = (user_role_str in ["FACULTY", "TEACHER"])
+
     # Check if user is an assignee
     is_assigned = (
         existing_data.get("assigned_id") == current_user.id or
@@ -642,35 +649,80 @@ def update_task(
         raise HTTPException(status_code=403, detail="Not authorized to edit or reschedule this task.")
 
     update_data = {k: v for k, v in task_update.dict(exclude_unset=True).items() if v is not None}
-    
+
     # Security: do not allow modifying creator fields
     if "creator_id" in update_data:
         update_data.pop("creator_id")
     if "creator_name" in update_data:
         update_data.pop("creator_name")
 
+    # Enforce edit restrictions for HOD on Admin-assigned tasks & for Teacher after HOD approval
+    definition_fields = {
+        "title", "description", "category", "start_date", "deadline",
+        "deadline_time", "priority", "estimated_effort", "reminder",
+        "require_approval", "assigned_id", "assigned", "assignees", "assignee_ids"
+    }
+    touches_definition = any(k in update_data for k in definition_fields)
+
+    if is_hod and not is_admin:
+        if (existing_data.get("creator_role") or "").upper() == "ADMIN" and is_assigned and touches_definition:
+            raise HTTPException(
+                status_code=403,
+                detail="Tasks assigned directly by an Administrator can only be modified or rescheduled by an Administrator."
+            )
+
+    if is_owner and is_teacher and not is_admin and not is_hod:
+        approval_status = (existing_data.get("approval_status") or "NOT_REQUIRED").upper()
+        is_active = existing_data.get("is_active", True)
+        is_before_approval = (
+            approval_status in ["PENDING", "REJECTED", "REVISION_REQUIRED"] or
+            existing_data.get("status") == "Pending Approval" or
+            not is_active
+        )
+        if not is_before_approval and touches_definition:
+            raise HTTPException(
+                status_code=403,
+                detail="Approved tasks cannot be modified by a teacher. Contact your HOD or Administrator to change dates or details."
+            )
+
     reschedule_reason = update_data.pop("reschedule_reason", None)
 
     old_start = existing_data.get("start_date")
     new_start = update_data.get("start_date")
     old_deadline = existing_data.get("deadline")
+    old_time = existing_data.get("deadline_time")
 
-    # If start_date shifted, auto-shift deadline by same calendar days (Rule 3)
-    date_changed = False
-    if old_start and new_start and old_start[:10] != new_start[:10]:
-        date_changed = True
+    start_changed = bool("start_date" in update_data and (new_start or "")[:10] != (old_start or "")[:10])
+    deadline_changed = bool("deadline" in update_data and (update_data.get("deadline") or "")[:10] != (old_deadline or "")[:10])
+    time_changed = bool("deadline_time" in update_data and (update_data.get("deadline_time") or "") != (old_time or ""))
+
+    # If start_date shifted and deadline was not explicitly provided, auto-shift deadline by same calendar days
+    if old_start and new_start and old_start[:10] != new_start[:10] and "deadline" not in update_data and old_deadline:
         try:
             d_old = datetime.fromisoformat(old_start[:10])
             d_new = datetime.fromisoformat(new_start[:10])
             delta = d_new - d_old
-            if "deadline" not in update_data and old_deadline:
-                if "T" in old_deadline:
-                    shifted_dead = (datetime.fromisoformat(old_deadline.replace("Z", "")) + delta).isoformat()
-                else:
-                    shifted_dead = (datetime.strptime(old_deadline[:10], "%Y-%m-%d") + delta).strftime("%Y-%m-%d")
-                update_data["deadline"] = shifted_dead
+            if "T" in old_deadline:
+                shifted_dead = (datetime.fromisoformat(old_deadline.replace("Z", "")) + delta).isoformat()
+            else:
+                shifted_dead = (datetime.strptime(old_deadline[:10], "%Y-%m-%d") + delta).strftime("%Y-%m-%d")
+            update_data["deadline"] = shifted_dead
+            deadline_changed = True
         except Exception as e:
             logger.error(f"Error shifting task deadline: {e}")
+
+    effective_start = update_data.get("start_date", old_start) or ""
+    effective_deadline = update_data.get("deadline", old_deadline) or ""
+    if len(effective_start) >= 10 and len(effective_deadline) >= 10:
+        try:
+            dt_s = datetime.strptime(effective_start[:10], "%Y-%m-%d")
+            dt_d = datetime.strptime(effective_deadline[:10], "%Y-%m-%d")
+            if dt_d < dt_s:
+                raise HTTPException(status_code=400, detail="Deadline date cannot be earlier than start date.")
+        except ValueError:
+            pass
+
+    date_changed = start_changed or deadline_changed or time_changed
 
     # Case A: Assignee who is NOT creator/HOD/Admin
     if not is_owner and not is_admin and not is_hod and is_assigned:
@@ -803,6 +855,22 @@ def update_task(
     doc_ref.update(update_data)
     updated_result = doc_ref.get().to_dict()
 
+    # Keep linked pending approval record in sync if task was modified before approval
+    approval_id = existing_data.get("approval_id")
+    if approval_id and (existing_data.get("approval_status") or "").upper() == "PENDING":
+        try:
+            app_updates = {}
+            if "title" in update_data:
+                app_updates["title"] = f"Task Approval: {update_data['title']}"
+            if "priority" in update_data:
+                app_updates["priority"] = update_data["priority"]
+            if "description" in update_data:
+                app_updates["comments"] = update_data["description"]
+            if app_updates:
+                db.collection('approvals').document(approval_id).update(app_updates)
+        except Exception as e:
+            logger.warning(f"Failed to sync linked approval record {approval_id}: {e}")
+
     # Record Audit Log
     record_audit_log(
         db=db,
@@ -815,14 +883,14 @@ def update_task(
         creator_id=creator_id,
         creator_name=existing_data.get("creator_name"),
         previous_start=old_start,
-        new_start=new_start or old_start,
+        new_start=effective_start or old_start,
         previous_deadline=old_deadline,
         new_deadline=updated_result.get("deadline"),
         reason=reschedule_reason,
         approval_status=updated_result.get("status")
     )
 
-    return updated_result
+    return calculate_task_risk(updated_result, 1)
 
 @router.delete("/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_task(

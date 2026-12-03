@@ -1,0 +1,329 @@
+import unittest
+from fastapi.testclient import TestClient
+
+from app.auth.jwt import create_access_token
+from app.database.session import get_db
+from app.main import app
+from app.utils.cache import user_cache
+
+
+class _FakeDocSnapshot:
+    def __init__(self, doc_id: str, data: dict | None):
+        self.id = doc_id
+        self._data = dict(data) if data is not None else None
+        self.exists = data is not None
+
+    def to_dict(self):
+        return dict(self._data) if self._data is not None else None
+
+
+class _FakeQuery:
+    def __init__(self, store: dict, filters=None, limit_n=None):
+        self._store = store
+        self._filters = filters or []
+        self._limit_n = limit_n
+
+    def where(self, filter=None, field_path=None, op_string=None, value=None):
+        if filter is not None:
+            fp, op, val = filter.field_path, filter.op_string, filter.value
+        else:
+            fp, op, val = field_path, op_string, value
+        return _FakeQuery(self._store, self._filters + [(fp, op, val)], self._limit_n)
+
+    def limit(self, n: int):
+        return _FakeQuery(self._store, self._filters, n)
+
+    def stream(self):
+        results = []
+        for doc_id, doc_data in self._store.items():
+            matched = True
+            for fp, op, val in self._filters:
+                if op == "==" and doc_data.get(fp) != val:
+                    matched = False
+                    break
+            if matched:
+                results.append(_FakeDocSnapshot(doc_id, doc_data))
+                if self._limit_n is not None and len(results) >= self._limit_n:
+                    break
+        return iter(results)
+
+
+class _FakeDocRef:
+    def __init__(self, store: dict, doc_id: str):
+        self._store = store
+        self._doc_id = doc_id
+        self.id = doc_id
+
+    def get(self):
+        return _FakeDocSnapshot(self._doc_id, self._store.get(self._doc_id))
+
+    def set(self, data: dict):
+        self._store[self._doc_id] = dict(data)
+
+    def update(self, data: dict):
+        if self._doc_id in self._store:
+            self._store[self._doc_id].update(data)
+
+
+class _FakeCollection:
+    def __init__(self, store: dict):
+        self._store = store
+
+    def where(self, filter=None, field_path=None, op_string=None, value=None):
+        return _FakeQuery(self._store).where(filter=filter, field_path=field_path, op_string=op_string, value=value)
+
+    def limit(self, n: int):
+        return _FakeQuery(self._store, limit_n=n)
+
+    def stream(self):
+        return _FakeQuery(self._store).stream()
+
+    def document(self, doc_id: str | None = None):
+        return _FakeDocRef(self._store, doc_id or f"doc_{len(self._store) + 1}")
+
+
+class _FakeFirestoreDB:
+    def __init__(self):
+        self.collections = {
+            "users": {},
+            "tasks": {},
+            "approvals": {},
+            "task_activity": {},
+            "audit_logs": {},
+            "calendar_history": {},
+            "activity_logs": {},
+            "notifications": {},
+        }
+
+    def collection(self, name: str):
+        return _FakeCollection(self.collections.setdefault(name, {}))
+
+
+class TaskEditPermissionsTests(unittest.TestCase):
+    def setUp(self):
+        user_cache.clear()
+        self.fake_db = _FakeFirestoreDB()
+        app.dependency_overrides[get_db] = lambda: self.fake_db
+        self.client = TestClient(app)
+
+        self.fake_db.collections["users"] = {
+            "admin_1": {
+                "id": "admin_1",
+                "name": "Admin User",
+                "email": "admin@sbjit.edu.in",
+                "role": "ADMIN",
+                "department_id": "dept_aiml",
+                "status": "ACTIVE",
+            },
+            "hod_1": {
+                "id": "hod_1",
+                "name": "HOD AIML",
+                "email": "hod@sbjit.edu.in",
+                "role": "HOD",
+                "department_id": "dept_aiml",
+                "status": "ACTIVE",
+            },
+            "hod_other": {
+                "id": "hod_other",
+                "name": "HOD CSE",
+                "email": "hodcse@sbjit.edu.in",
+                "role": "HOD",
+                "department_id": "dept_cse",
+                "status": "ACTIVE",
+            },
+            "teacher_1": {
+                "id": "teacher_1",
+                "name": "Prof. Tanvi",
+                "email": "tanvi@sbjit.edu.in",
+                "role": "FACULTY",
+                "department_id": "dept_aiml",
+                "status": "ACTIVE",
+            },
+            "student_1": {
+                "id": "student_1",
+                "name": "Student Rep",
+                "email": "student@sbjit.edu.in",
+                "role": "STUDENT",
+                "department_id": "dept_aiml",
+                "status": "ACTIVE",
+            },
+        }
+
+        # Task 1: Admin-created task with wrong year 2005
+        self.fake_db.collections["tasks"]["task_admin"] = {
+            "id": "task_admin",
+            "title": "academic calender",
+            "assigned": "TANVI BEER",
+            "assigned_id": "teacher_1",
+            "creator_id": "admin_1",
+            "creator_name": "Admin User",
+            "creator_role": "ADMIN",
+            "department_id": "dept_aiml",
+            "start_date": "2005-12-12",
+            "deadline": "2005-12-13",
+            "priority": "High",
+            "status": "Pending",
+            "progress": "0%",
+            "approval_status": "NOT_REQUIRED",
+            "is_active": True,
+        }
+
+        # Task 2: Admin task assigned directly to HOD
+        self.fake_db.collections["tasks"]["task_admin_to_hod"] = {
+            "id": "task_admin_to_hod",
+            "title": "NBA Audit",
+            "assigned": "HOD AIML",
+            "assigned_id": "hod_1",
+            "creator_id": "admin_1",
+            "creator_name": "Admin User",
+            "creator_role": "ADMIN",
+            "department_id": "dept_aiml",
+            "start_date": "2026-12-10",
+            "deadline": "2026-12-20",
+            "priority": "High",
+            "status": "Pending",
+            "progress": "0%",
+            "approval_status": "NOT_REQUIRED",
+            "is_active": True,
+        }
+
+        # Task 3: Teacher-created task BEFORE HOD approval
+        self.fake_db.collections["tasks"]["task_teacher_pending"] = {
+            "id": "task_teacher_pending",
+            "title": "Lab Submission",
+            "assigned": "Student Rep",
+            "assigned_id": "student_1",
+            "creator_id": "teacher_1",
+            "creator_name": "Prof. Tanvi",
+            "creator_role": "FACULTY",
+            "department_id": "dept_aiml",
+            "start_date": "2026-12-10",
+            "deadline": "2026-12-15",
+            "priority": "Medium",
+            "status": "Pending Approval",
+            "progress": "0%",
+            "approval_status": "PENDING",
+            "approval_id": "app_tsk_1",
+            "is_active": False,
+        }
+        self.fake_db.collections["approvals"]["app_tsk_1"] = {
+            "id": "app_tsk_1",
+            "title": "Task Approval: Lab Submission",
+            "priority": "Medium",
+            "status": "Pending",
+            "task_id": "task_teacher_pending",
+        }
+
+        # Task 4: Teacher-created task AFTER HOD approval
+        self.fake_db.collections["tasks"]["task_teacher_approved"] = {
+            "id": "task_teacher_approved",
+            "title": "Approved Assignment",
+            "assigned": "Student Rep",
+            "assigned_id": "student_1",
+            "creator_id": "teacher_1",
+            "creator_name": "Prof. Tanvi",
+            "creator_role": "FACULTY",
+            "department_id": "dept_aiml",
+            "start_date": "2026-12-10",
+            "deadline": "2026-12-15",
+            "priority": "Medium",
+            "status": "TODO",
+            "progress": "0%",
+            "approval_status": "APPROVED",
+            "is_active": True,
+        }
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
+        user_cache.clear()
+
+    def _auth_header(self, email: str):
+        token = create_access_token({"sub": email})
+        return {"Authorization": f"Bearer {token}"}
+
+    def test_admin_can_edit_dates_and_recalculates_risk(self):
+        resp = self.client.put(
+            "/api/v1/tasks/task_admin",
+            headers=self._auth_header("admin@sbjit.edu.in"),
+            json={
+                "start_date": "2026-12-12",
+                "deadline": "2026-12-20",
+                "reschedule_reason": "Corrected year from 2005 to 2026",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["start_date"], "2026-12-12")
+        self.assertEqual(body["deadline"], "2026-12-20")
+        self.assertLess(body["risk_score"], 100)
+        history_entries = list(self.fake_db.collections["calendar_history"].values())
+        self.assertTrue(len(history_entries) >= 1)
+        self.assertEqual(history_entries[0]["action"], "RESCHEDULED")
+
+    def test_hod_can_edit_department_task_but_not_admin_directive_to_self_or_other_dept(self):
+        # Allowed on department task
+        resp = self.client.put(
+            "/api/v1/tasks/task_admin",
+            headers=self._auth_header("hod@sbjit.edu.in"),
+            json={"deadline": "2026-12-18"},
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["deadline"], "2026-12-18")
+
+        # Forbidden on Admin directive assigned directly to the HOD
+        denied_self = self.client.put(
+            "/api/v1/tasks/task_admin_to_hod",
+            headers=self._auth_header("hod@sbjit.edu.in"),
+            json={"deadline": "2026-12-25"},
+        )
+        self.assertEqual(denied_self.status_code, 403)
+
+        # Forbidden for HOD from a different department
+        denied_other = self.client.put(
+            "/api/v1/tasks/task_admin",
+            headers=self._auth_header("hodcse@sbjit.edu.in"),
+            json={"deadline": "2026-12-25"},
+        )
+        self.assertEqual(denied_other.status_code, 403)
+
+    def test_teacher_can_edit_before_approval_and_syncs_approval(self):
+        resp = self.client.put(
+            "/api/v1/tasks/task_teacher_pending",
+            headers=self._auth_header("tanvi@sbjit.edu.in"),
+            json={
+                "title": "Lab Submission Revised",
+                "start_date": "2026-12-11",
+                "deadline": "2026-12-18",
+                "priority": "High",
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["title"], "Lab Submission Revised")
+        self.assertEqual(body["deadline"], "2026-12-18")
+        # Linked pending approval should stay synced
+        linked_app = self.fake_db.collections["approvals"]["app_tsk_1"]
+        self.assertEqual(linked_app["title"], "Task Approval: Lab Submission Revised")
+        self.assertEqual(linked_app["priority"], "High")
+
+    def test_teacher_cannot_edit_after_approval(self):
+        resp = self.client.put(
+            "/api/v1/tasks/task_teacher_approved",
+            headers=self._auth_header("tanvi@sbjit.edu.in"),
+            json={"deadline": "2026-12-25"},
+        )
+        self.assertEqual(resp.status_code, 403)
+        self.assertIn("approved", resp.json()["detail"].lower())
+
+    def test_deadline_before_start_date_rejected(self):
+        resp = self.client.put(
+            "/api/v1/tasks/task_admin",
+            headers=self._auth_header("admin@sbjit.edu.in"),
+            json={"start_date": "2026-12-20", "deadline": "2026-12-10"},
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("earlier than start date", resp.json()["detail"].lower())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

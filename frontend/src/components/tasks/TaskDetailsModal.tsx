@@ -18,29 +18,55 @@ import {
   XCircle,
   AlertTriangle,
   Link as LinkIcon,
-  Check
+  Check,
+  Pencil,
+  Save
 } from 'lucide-react';
 
 interface TaskDetailsModalProps {
   task: TaskResponse;
   role: string;
   onClose: () => void;
-  onUpdate: () => void;
+  onUpdate: (updatedTask?: TaskResponse) => void;
   facultyList?: EmployeeResponse[];
+  initialEditMode?: boolean;
+  onDelegateTask?: (task: TaskResponse) => void;
 }
+
+const toDateInputValue = (val?: string) => {
+  if (!val) return "";
+  return val.length >= 10 ? val.slice(0, 10) : val;
+};
 
 export default function TaskDetailsModal({
   task,
   role,
   onClose,
   onUpdate,
-  facultyList = []
+  facultyList = [],
+  initialEditMode = false,
+  onDelegateTask
 }: TaskDetailsModalProps) {
+  const [currentTask, setCurrentTask] = useState<TaskResponse>(task);
   const [subtasks, setSubtasks] = useState<Subtask[]>(task.subtasks || []);
   const [newSubtaskTitle, setNewSubtaskTitle] = useState("");
   const [updating, setUpdating] = useState(false);
   const [adminRemarks, setAdminRemarks] = useState("");
   const [activeTab, setActiveTab] = useState<'OVERVIEW' | 'DEPENDENCIES' | 'REPORTS' | 'FILES' | 'COMMENTS'>('OVERVIEW');
+  const [isEditing, setIsEditing] = useState(initialEditMode);
+  const [editError, setEditError] = useState("");
+  const [editSuccess, setEditSuccess] = useState("");
+  const [editForm, setEditForm] = useState({
+    title: task.title || "",
+    description: task.description || "",
+    start_date: toDateInputValue(task.start_date),
+    deadline: toDateInputValue(task.deadline),
+    deadline_time: task.deadline_time || "",
+    priority: task.priority || "High",
+    estimated_effort: task.estimated_effort || "",
+    category: task.category || "General",
+    reschedule_reason: "",
+  });
   const [depData, setDepData] = useState<{
     prerequisites: any[];
     downstream_blocked: any[];
@@ -54,12 +80,42 @@ export default function TaskDetailsModal({
   const [selectedPrereqId, setSelectedPrereqId] = useState("");
 
   const { user } = useAuth();
-  const isHod = role === "HOD" || role === "ADMIN";
+  const normalizedRole = (role || user?.role || "").trim().toUpperCase();
+  const isAdmin = normalizedRole === "ADMIN";
+  const isHodRole = normalizedRole === "HOD";
+  const isHod = isAdmin || isHodRole;
+  const isTeacherRole = normalizedRole === "FACULTY" || normalizedRole === "TEACHER";
+  const isAssigneeForCurrentUser =
+    user?.id === currentTask.assigned_id ||
+    Boolean(user?.name && currentTask.assigned && currentTask.assigned.toLowerCase().includes(user.name.toLowerCase()));
+  const isAdminAssignedToHod = isHodRole && (currentTask.creator_role || "").toUpperCase() === "ADMIN" && isAssigneeForCurrentUser;
+  const isTeacherCreator = isTeacherRole && currentTask.creator_id === user?.id;
+  const isBeforeApproval =
+    ["PENDING", "REJECTED", "REVISION_REQUIRED"].includes((currentTask.approval_status || "").toUpperCase()) ||
+    currentTask.status === "Pending Approval" ||
+    currentTask.is_active === false;
+  const canEditTask = isAdmin || (isHodRole && !isAdminAssignedToHod) || (isTeacherCreator && isBeforeApproval);
   void facultyList;
 
   useEffect(() => {
+    setCurrentTask(task);
+    setSubtasks(task.subtasks || []);
+    setEditForm({
+      title: task.title || "",
+      description: task.description || "",
+      start_date: toDateInputValue(task.start_date),
+      deadline: toDateInputValue(task.deadline),
+      deadline_time: task.deadline_time || "",
+      priority: task.priority || "High",
+      estimated_effort: task.estimated_effort || "",
+      category: task.category || "General",
+      reschedule_reason: "",
+    });
+  }, [task]);
+
+  useEffect(() => {
     // Fetch dependency info
-    tasksApi.getDependencies(task.id).then(res => {
+    tasksApi.getDependencies(currentTask.id).then(res => {
       setDepData({
         prerequisites: res.prerequisites || [],
         downstream_blocked: res.downstream_blocked || [],
@@ -69,10 +125,10 @@ export default function TaskDetailsModal({
 
     if (isHod) {
       tasksApi.getAll().then(tasks => {
-        setAllDepartmentTasks(tasks.filter(t => t.id !== task.id));
+        setAllDepartmentTasks(tasks.filter(t => t.id !== currentTask.id));
       }).catch(() => {});
     }
-  }, [task.id, isHod]);
+  }, [currentTask.id, isHod]);
 
   const toggleSubtask = async (id: string) => {
     const updated = subtasks.map(s => s.id === id ? { ...s, completed: !s.completed } : s);
@@ -188,10 +244,52 @@ export default function TaskDetailsModal({
     }
   };
 
-  const verifiedProgress = task.verified_progress || task.progress || '0%';
-  const reportedProgress = task.reported_progress || task.progress || '0%';
-  const isPendingVerification = task.verification_status === 'PENDING' || task.status === 'Awaiting Approval';
-  const isBlocked = (task.dependency_status === 'BLOCKED' || depData.dependency_status === 'BLOCKED') && task.status !== 'Completed' && task.status !== 'COMPLETED';
+  const handleSaveTaskEdits = async () => {
+    if (!canEditTask) return;
+    setEditError("");
+    setEditSuccess("");
+
+    if (!editForm.title.trim()) {
+      setEditError("Task title is required.");
+      return;
+    }
+    if (!editForm.deadline) {
+      setEditError("Deadline date is required.");
+      return;
+    }
+    if (editForm.start_date && editForm.deadline < editForm.start_date) {
+      setEditError("Deadline date cannot be earlier than start date.");
+      return;
+    }
+
+    setUpdating(true);
+    try {
+      const updated = await tasksApi.update(currentTask.id, {
+        title: editForm.title.trim(),
+        description: editForm.description,
+        start_date: editForm.start_date,
+        deadline: editForm.deadline,
+        deadline_time: editForm.deadline_time,
+        priority: editForm.priority,
+        estimated_effort: editForm.estimated_effort,
+        category: editForm.category,
+        reschedule_reason: editForm.reschedule_reason.trim() || undefined,
+      });
+      setCurrentTask(updated);
+      setIsEditing(false);
+      setEditSuccess("Task updated successfully.");
+      onUpdate(updated);
+    } catch (err: any) {
+      setEditError(err?.message || "Failed to update task.");
+    } finally {
+      setUpdating(false);
+    }
+  };
+
+  const verifiedProgress = currentTask.verified_progress || currentTask.progress || '0%';
+  const reportedProgress = currentTask.reported_progress || currentTask.progress || '0%';
+  const isPendingVerification = currentTask.verification_status === 'PENDING' || currentTask.status === 'Awaiting Approval';
+  const isBlocked = (currentTask.dependency_status === 'BLOCKED' || depData.dependency_status === 'BLOCKED') && currentTask.status !== 'Completed' && currentTask.status !== 'COMPLETED';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-slate-900/60 backdrop-blur-xs">
@@ -206,20 +304,20 @@ export default function TaskDetailsModal({
           <div className="space-y-1 max-w-2xl">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
-                {task.category || "Task"}
+                {currentTask.category || "Task"}
               </span>
               <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${
-                task.status === 'Completed' || task.status === 'COMPLETED' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
-                task.status === 'Awaiting Approval' ? 'bg-purple-50 text-purple-700 border-purple-200' :
-                task.status === 'REVISION_REQUIRED' || task.status === 'REJECTED' ? 'bg-rose-50 text-rose-700 border-rose-200' :
+                currentTask.status === 'Completed' || currentTask.status === 'COMPLETED' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
+                currentTask.status === 'Awaiting Approval' ? 'bg-purple-50 text-purple-700 border-purple-200' :
+                currentTask.status === 'REVISION_REQUIRED' || currentTask.status === 'REJECTED' ? 'bg-rose-50 text-rose-700 border-rose-200' :
                 'bg-blue-50 text-blue-700 border-blue-200'
               }`}>
-                {task.status}
+                {currentTask.status}
               </span>
               <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${
-                task.priority === 'High' || task.priority === 'HIGH' ? 'bg-red-50 text-red-700 border-red-200' : 'bg-slate-100 text-slate-700 border-slate-200'
+                currentTask.priority === 'High' || currentTask.priority === 'HIGH' ? 'bg-red-50 text-red-700 border-red-200' : 'bg-slate-100 text-slate-700 border-slate-200'
               }`}>
-                {task.priority} Priority
+                {currentTask.priority} Priority
               </span>
 
               {/* Dependency readiness badge */}
@@ -234,16 +332,33 @@ export default function TaskDetailsModal({
               )}
             </div>
             <h2 className="text-xl font-bold text-slate-900 leading-snug">
-              {task.title}
+              {currentTask.title}
             </h2>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2">
+            {canEditTask && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('OVERVIEW');
+                  setEditError("");
+                  setEditSuccess("");
+                  setIsEditing(!isEditing);
+                }}
+                className="px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 transition flex items-center gap-1.5"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                {isEditing ? "Cancel Edit" : "Edit Task / Dates"}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* ========================================================
@@ -321,6 +436,144 @@ export default function TaskDetailsModal({
               {/* LEFT 2 COLS: Description, Progress Bar, Checklist, Activity */}
               <div className="lg:col-span-2 space-y-6">
                 
+                {/* EDIT TASK / RESCHEDULE PANEL (Admin, HOD, or Teacher before approval) */}
+                {isEditing && canEditTask && (
+                  <div className="bg-indigo-50/60 border border-indigo-200 rounded-xl p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-indigo-900 flex items-center gap-1.5">
+                        <Pencil className="w-3.5 h-3.5 text-indigo-600" />
+                        {isTeacherCreator ? "Modify Task Before HOD Approval" : "Edit Task & Reschedule Dates"}
+                      </h4>
+                      <button
+                        type="button"
+                        onClick={() => setIsEditing(false)}
+                        className="text-xs text-slate-500 hover:text-slate-800 font-semibold"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+
+                    {editError && (
+                      <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                        {editError}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                      <div className="md:col-span-2">
+                        <label className="block font-semibold text-slate-700 mb-1">Task Title *</label>
+                        <input
+                          type="text"
+                          value={editForm.title}
+                          onChange={(e) => setEditForm({ ...editForm, title: e.target.value })}
+                          className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Start Date</label>
+                        <input
+                          type="date"
+                          value={editForm.start_date}
+                          onChange={(e) => setEditForm({ ...editForm, start_date: e.target.value })}
+                          className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+
+                      <div className="flex gap-2">
+                        <div className="flex-1">
+                          <label className="block font-semibold text-slate-700 mb-1">Deadline Date *</label>
+                          <input
+                            type="date"
+                            value={editForm.deadline}
+                            onChange={(e) => setEditForm({ ...editForm, deadline: e.target.value })}
+                            className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white outline-none focus:ring-2 focus:ring-indigo-500"
+                          />
+                        </div>
+                        <div className="w-28">
+                          <label className="block font-semibold text-slate-700 mb-1">Time</label>
+                          <input
+                            type="time"
+                            value={editForm.deadline_time}
+                            onChange={(e) => setEditForm({ ...editForm, deadline_time: e.target.value })}
+                            className="w-full border border-slate-300 rounded-lg px-2 py-1.5 bg-white outline-none focus:ring-2 focus:ring-indigo-500"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Priority</label>
+                        <select
+                          value={editForm.priority}
+                          onChange={(e) => setEditForm({ ...editForm, priority: e.target.value })}
+                          className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white outline-none focus:ring-2 focus:ring-indigo-500"
+                        >
+                          <option value="High">High</option>
+                          <option value="Medium">Medium</option>
+                          <option value="Low">Low</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block font-semibold text-slate-700 mb-1">Estimated Effort</label>
+                        <input
+                          type="text"
+                          placeholder="e.g. 4 hours"
+                          value={editForm.estimated_effort}
+                          onChange={(e) => setEditForm({ ...editForm, estimated_effort: e.target.value })}
+                          className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+
+                      <div className="md:col-span-2">
+                        <label className="block font-semibold text-slate-700 mb-1">Description</label>
+                        <textarea
+                          rows={2}
+                          value={editForm.description}
+                          onChange={(e) => setEditForm({ ...editForm, description: e.target.value })}
+                          className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+
+                      <div className="md:col-span-2">
+                        <label className="block font-semibold text-slate-700 mb-1">Reason for Modification / Reschedule (optional)</label>
+                        <input
+                          type="text"
+                          placeholder="e.g. Corrected deadline year from 2005 to 2026"
+                          value={editForm.reschedule_reason}
+                          onChange={(e) => setEditForm({ ...editForm, reschedule_reason: e.target.value })}
+                          className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setIsEditing(false)}
+                        className="px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:bg-white border border-slate-200 transition"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSaveTaskEdits}
+                        disabled={updating}
+                        className="px-4 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white flex items-center gap-1.5 transition disabled:opacity-50"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        {updating ? "Saving..." : "Save Changes"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {editSuccess && !isEditing && (
+                  <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-xl px-3.5 py-2.5 font-medium">
+                    {editSuccess}
+                  </div>
+                )}
+
                 {/* BLOCKED ALERT BANNER (If task has unfinished prerequisites) */}
                 {isBlocked && (
                   <div className="bg-rose-50 border border-rose-200 rounded-xl p-3.5 flex items-start gap-3">
@@ -399,7 +652,7 @@ export default function TaskDetailsModal({
                 <div>
                   <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">Description</h4>
                   <div className="text-xs text-slate-700 bg-white p-3.5 rounded-xl border border-slate-200 leading-relaxed">
-                    {task.description || "No specific instructions provided for this task."}
+                    {currentTask.description || "No specific instructions provided for this task."}
                   </div>
                 </div>
 
@@ -477,7 +730,12 @@ export default function TaskDetailsModal({
                 </div>
 
                 {/* 4. WORK LOGS & TASK JOURNEY */}
-                <TaskActivitySection taskId={task.id} role={role} onWorkLogAdded={onUpdate} />
+                <TaskActivitySection
+                  taskId={currentTask.id}
+                  role={role}
+                  onWorkLogAdded={onUpdate}
+                  canSubmitWorkLog={isAdminAssignedToHod || !isHod}
+                />
 
               </div>
 
@@ -486,63 +744,85 @@ export default function TaskDetailsModal({
                 
                 {/* Meta details card */}
                 <div className="bg-slate-50/80 p-4 rounded-xl border border-slate-200 space-y-3 text-xs">
-                  <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Task Information</h4>
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Task Information</h4>
+                    {canEditTask && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab('OVERVIEW');
+                          setEditError("");
+                          setEditSuccess("");
+                          setIsEditing(!isEditing);
+                        }}
+                        className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-1"
+                      >
+                        <Pencil className="w-3 h-3" /> {isEditing ? "Close" : "Edit"}
+                      </button>
+                    )}
+                  </div>
                   
                   <div>
                     <span className="text-slate-400 block text-[10px]">Assigned To</span>
                     <strong className="text-slate-800 text-xs flex items-center gap-1.5 mt-0.5">
-                      <UserIcon className="w-3.5 h-3.5 text-indigo-500" /> {task.assigned}
+                      <UserIcon className="w-3.5 h-3.5 text-indigo-500" /> {currentTask.assigned}
                     </strong>
                   </div>
 
                   <div>
                     <span className="text-slate-400 block text-[10px]">Deadline</span>
                     <strong className="text-slate-800 text-xs flex items-center gap-1.5 mt-0.5">
-                      <Clock className="w-3.5 h-3.5 text-rose-500" /> {task.deadline} {task.deadline_time || ""}
+                      <Clock className="w-3.5 h-3.5 text-rose-500" /> {currentTask.deadline} {currentTask.deadline_time || ""}
                     </strong>
                   </div>
 
-                  {task.start_date && (
+                  {currentTask.start_date && (
                     <div>
                       <span className="text-slate-400 block text-[10px]">Start Date</span>
-                      <span className="text-slate-700">{task.start_date}</span>
+                      <span className="text-slate-700">{currentTask.start_date}</span>
                     </div>
                   )}
 
-                  {task.estimated_effort && (
+                  {currentTask.estimated_effort && (
                     <div>
                       <span className="text-slate-400 block text-[10px]">Estimated Effort</span>
-                      <span className="text-slate-700">{task.estimated_effort}</span>
+                      <span className="text-slate-700">{currentTask.estimated_effort}</span>
+                    </div>
+                  )}
+
+                  {isTeacherCreator && !isBeforeApproval && (
+                    <div className="pt-2 border-t border-slate-200 text-[10px] text-slate-500 italic">
+                      Task is approved; contact your HOD or Administrator to modify dates.
                     </div>
                   )}
 
                   {/* Deadline Risk Intelligence Card */}
-                  {task.risk_score !== undefined && (
+                  {currentTask.risk_score !== undefined && (
                     <div className="pt-2 border-t border-slate-200">
                       <div className="flex justify-between items-center mb-1">
                         <span className="text-[10px] font-bold text-slate-500 uppercase">Deadline Risk Score</span>
                         <div className="flex items-center gap-1.5">
                           <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded ${
-                            task.risk_level === 'HIGH' ? 'bg-rose-100 text-rose-700' :
-                            task.risk_level === 'MEDIUM' ? 'bg-amber-100 text-amber-700' :
+                            currentTask.risk_level === 'HIGH' ? 'bg-rose-100 text-rose-700' :
+                            currentTask.risk_level === 'MEDIUM' ? 'bg-amber-100 text-amber-700' :
                             'bg-emerald-100 text-emerald-700'
                           }`}>
-                            {task.risk_level || 'LOW'}
+                            {currentTask.risk_level || 'LOW'}
                           </span>
-                          <span className="font-black text-slate-800">{task.risk_score}%</span>
+                          <span className="font-black text-slate-800">{currentTask.risk_score}%</span>
                         </div>
                       </div>
                       <div className="w-full bg-slate-200 rounded-full h-1.5 overflow-hidden">
                         <div 
                           className={`h-1.5 rounded-full transition-all duration-300 ${
-                            task.risk_score >= 70 ? 'bg-rose-500' : task.risk_score >= 40 ? 'bg-amber-500' : 'bg-emerald-500'
+                            currentTask.risk_score >= 70 ? 'bg-rose-500' : currentTask.risk_score >= 40 ? 'bg-amber-500' : 'bg-emerald-500'
                           }`} 
-                          style={{ width: `${task.risk_score}%` }} 
+                          style={{ width: `${currentTask.risk_score}%` }} 
                         />
                       </div>
-                      {task.risk_factors && task.risk_factors.length > 0 && (
+                      {currentTask.risk_factors && currentTask.risk_factors.length > 0 && (
                         <div className="mt-2 space-y-1">
-                          {task.risk_factors.map((factor, fIdx) => (
+                          {currentTask.risk_factors.map((factor, fIdx) => (
                             <p key={fIdx} className="text-[10px] text-slate-500 leading-tight m-0">
                               • {factor}
                             </p>
@@ -556,19 +836,38 @@ export default function TaskDetailsModal({
                 {/* Verification Authority Card (With Anti-Self-Approval Enforcement) */}
                 {isHod && (
                   (() => {
-                    const isAssignee = user?.id === task.assigned_id || (user?.name && task.assigned && task.assigned.toLowerCase().includes(user.name.toLowerCase()));
-                    const isAdmin = role === "ADMIN";
-                    const isSelfAssignee = isAssignee && !isAdmin;
+                    const isSelfAssignee = isAssigneeForCurrentUser && !isAdmin;
 
                     if (isSelfAssignee) {
                       return (
-                        <div className="bg-amber-50/80 p-4 rounded-xl border border-amber-200 shadow-xs space-y-2">
+                        <div className="bg-amber-50/80 p-4 rounded-xl border border-amber-200 shadow-xs space-y-2.5">
                           <h4 className="text-xs font-bold uppercase tracking-wider text-amber-900 flex items-center gap-1.5">
                             🛡️ Independent Verification Required
                           </h4>
                           <p className="text-[11px] text-amber-800 leading-relaxed">
                             You are assigned to this task. To ensure institutional accountability, <strong>self-approval is strictly prohibited</strong>. Your submitted progress and reports will be verified by the Administrator.
                           </p>
+                          <div className="flex flex-col gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab('REPORTS')}
+                              className="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-1.5 rounded-lg text-xs font-bold transition shadow-xs"
+                            >
+                              Submit Work Report to Admin
+                            </button>
+                            {onDelegateTask && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onDelegateTask(currentTask);
+                                  onClose();
+                                }}
+                                className="w-full bg-white hover:bg-amber-100/70 text-amber-900 border border-amber-300 py-1.5 rounded-lg text-xs font-bold transition"
+                              >
+                                Delegate Execution to Faculty
+                              </button>
+                            )}
+                          </div>
                         </div>
                       );
                     }
@@ -767,7 +1066,14 @@ export default function TaskDetailsModal({
           {/* 5. TASK REPORTS TAB (Rendered exactly once) */}
           {activeTab === 'REPORTS' && (
             <div className="max-w-3xl mx-auto">
-              <TaskReports taskId={task.id} role={role} currentVerifiedProgress={verifiedProgress} onReportReviewed={onUpdate} />
+              <TaskReports
+                taskId={currentTask.id}
+                role={role}
+                currentVerifiedProgress={verifiedProgress}
+                onReportReviewed={onUpdate}
+                canSubmitReport={isAdminAssignedToHod || !isHod}
+                canReviewReports={!isAdminAssignedToHod && isHod}
+              />
             </div>
           )}
 
