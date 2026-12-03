@@ -171,14 +171,21 @@ export default function TeacherDashboard() {
                                 </div>
                               </td>
                               <td className="px-6 py-4">
-                                <span className={`inline-flex items-center px-2.5 py-1 rounded-md text-xs font-semibold ${
-                                  task.status === 'Completed' ? 'bg-emerald-100 text-emerald-700' :
-                                  task.status === 'In Progress' ? 'bg-blue-100 text-blue-700' :
-                                  task.status === 'Awaiting Approval' || task.status === 'Pending Approval' ? 'bg-purple-100 text-purple-700' :
-                                  'bg-slate-100 text-slate-700'
-                                }`}>
-                                  {task.status || "Pending"}
-                                </span>
+                                <div className="flex flex-col items-start gap-1">
+                                  <span className={`inline-flex items-center px-2.5 py-1 rounded-md text-xs font-semibold ${
+                                    ['COMPLETED', 'Completed'].includes(task.status || '') ? 'bg-emerald-100 text-emerald-700' :
+                                    ['IN_PROGRESS', 'In Progress'].includes(task.status || '') ? 'bg-blue-100 text-blue-700' :
+                                    task.status === 'Awaiting Approval' || task.status === 'Pending Approval' ? 'bg-purple-100 text-purple-700' :
+                                    'bg-slate-100 text-slate-700'
+                                  }`}>
+                                    {task.status || "Pending"}
+                                  </span>
+                                  {(task.verification_status || "").toUpperCase() === "APPROVED" && (
+                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                      ✓ Approved
+                                    </span>
+                                  )}
+                                </div>
                               </td>
                               <td className="px-6 py-4" onClick={e => e.stopPropagation()}>
                                 <div

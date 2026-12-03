@@ -582,10 +582,12 @@ class TaskUpdate(BaseModel):
 class TaskReviewRequest(BaseModel):
     decision: str
     remarks: Optional[str] = None
+    accepted_progress: Optional[str] = None
 
 class TaskResponse(TaskCreate):
     id: str
     created_at: Optional[str] = None
+    is_active: Optional[bool] = None
     goal_title: Optional[str] = None
     risk_score: Optional[int] = None
     risk_level: Optional[str] = None

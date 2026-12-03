@@ -24,7 +24,9 @@ class _FakeQuery:
         self._limit_n = limit_n
 
     def where(self, filter=None, field_path=None, op_string=None, value=None):
-        if filter is not None:
+        if isinstance(filter, str):
+            fp, op, val = filter, field_path, op_string
+        elif filter is not None:
             fp, op, val = filter.field_path, filter.op_string, filter.value
         else:
             fp, op, val = field_path, op_string, value
@@ -57,8 +59,11 @@ class _FakeDocRef:
     def get(self):
         return _FakeDocSnapshot(self._doc_id, self._store.get(self._doc_id))
 
-    def set(self, data: dict):
-        self._store[self._doc_id] = dict(data)
+    def set(self, data: dict, merge: bool = False):
+        if merge and self._doc_id in self._store:
+            self._store[self._doc_id].update(data)
+        else:
+            self._store[self._doc_id] = dict(data)
 
     def update(self, data: dict):
         if self._doc_id in self._store:
@@ -323,6 +328,65 @@ class TaskEditPermissionsTests(unittest.TestCase):
         )
         self.assertEqual(resp.status_code, 400)
         self.assertIn("earlier than start date", resp.json()["detail"].lower())
+
+    def test_hod_approval_milestone_and_final_completion(self):
+        self.fake_db.collections["tasks"]["task_hod_to_teacher"] = {
+            "id": "task_hod_to_teacher",
+            "title": "Open day notice circulate",
+            "assigned": "Prof. Tanvi",
+            "assigned_id": "teacher_1",
+            "creator_id": "hod_1",
+            "creator_name": "HOD AIML",
+            "creator_role": "HOD",
+            "department_id": "dept_aiml",
+            "start_date": "2026-12-12",
+            "deadline": "2026-12-14",
+            "priority": "High",
+            "status": "Pending",
+            "progress": "0%",
+            "reported_progress": "50%",
+            "verification_status": "PENDING",
+            "approval_status": "NOT_REQUIRED",
+            "is_active": True,
+        }
+
+        # 1. Approve 50% milestone
+        m_resp = self.client.post(
+            "/api/v1/tasks/task_hod_to_teacher/review",
+            headers=self._auth_header("hod@sbjit.edu.in"),
+            json={"decision": "APPROVE", "remarks": "Milestone verified"},
+        )
+        self.assertEqual(m_resp.status_code, 200)
+        m_body = m_resp.json()
+        self.assertEqual(m_body["verification_status"], "APPROVED")
+        self.assertEqual(m_body["verified_progress"], "50%")
+        self.assertEqual(m_body["status"], "IN_PROGRESS")
+
+        # 2. Approve final completion (without higher pending claim -> marks 100% COMPLETED)
+        f_resp = self.client.post(
+            "/api/v1/tasks/task_hod_to_teacher/review",
+            headers=self._auth_header("hod@sbjit.edu.in"),
+            json={"decision": "APPROVE", "remarks": "Final completion approved"},
+        )
+        self.assertEqual(f_resp.status_code, 200)
+        f_body = f_resp.json()
+        self.assertEqual(f_body["verification_status"], "APPROVED")
+        self.assertEqual(f_body["verified_progress"], "100%")
+        self.assertEqual(f_body["status"], "COMPLETED")
+
+    def test_hod_approving_pending_teacher_task_activates_it(self):
+        resp = self.client.post(
+            "/api/v1/tasks/task_teacher_pending/review",
+            headers=self._auth_header("hod@sbjit.edu.in"),
+            json={"decision": "APPROVE", "remarks": "Approved for student"},
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["approval_status"], "APPROVED")
+        self.assertEqual(body["verification_status"], "APPROVED")
+        self.assertTrue(body["is_active"])
+        self.assertEqual(body["status"], "TODO")
+        self.assertEqual(self.fake_db.collections["approvals"]["app_tsk_1"]["status"], "Approved")
 
 
 if __name__ == "__main__":
