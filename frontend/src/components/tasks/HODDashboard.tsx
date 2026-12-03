@@ -6,6 +6,7 @@ import TaskDetailsModal from "./TaskDetailsModal";
 import { TaskCalendarView, TaskTimelineView } from "./TaskViews";
 import { analyticsApi } from "../../api/analytics";
 import { useAuth } from "../../contexts/AuthContext";
+import { getTaskVerificationState } from "../../utils/taskVerification";
 
 export default function HODDashboard() {
   const { user } = useAuth();
@@ -505,6 +506,7 @@ export default function HODDashboard() {
                     const fromAdmin = isFromAdminTask(task);
                     const assignedToMe = isAssignedToCurrentUser(task);
                     const statusGrp = normalizeStatusGroup(task.status);
+                    const verState = getTaskVerificationState(task);
                     const canEditRow =
                       (user?.role || "").toUpperCase() === "ADMIN" ||
                       (isHodUser && !(fromAdmin && assignedToMe));
@@ -547,12 +549,12 @@ export default function HODDashboard() {
                            <span className={`inline-flex items-center px-2 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider ${
                             statusGrp === 'COMPLETED' ? 'bg-emerald-100 text-emerald-700' : statusGrp === 'AWAITING_APPROVAL' ? 'bg-purple-100 text-purple-700' : statusGrp === 'IN_PROGRESS' ? 'bg-blue-100 text-blue-700' : 'bg-slate-100 text-slate-700'
                           }`}>{task.status || "Pending"}</span>
-                           {(task.verification_status || "").toUpperCase() === "APPROVED" && (
+                           {verState.badgeLabel && (
                              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                               ✓ Approved{statusGrp !== 'COMPLETED' ? ` (${task.verified_progress || task.progress || '0%'})` : ''}
+                               {verState.badgeLabel}
                              </span>
                            )}
-                           {(task.verification_status || "").toUpperCase() === "PENDING" && (
+                           {verState.isPendingReview && task.status !== "Pending Approval" && (
                              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
                                Pending Review
                              </span>

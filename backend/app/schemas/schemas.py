@@ -514,7 +514,7 @@ class TaskCreate(BaseModel):
     progress: Optional[str] = "0%"
     verified_progress: Optional[str] = "0%"
     reported_progress: Optional[str] = "0%"
-    verification_status: Optional[str] = "APPROVED"
+    verification_status: Optional[str] = "NOT_SUBMITTED"
     verified_by: Optional[str] = None
     verified_at: Optional[str] = None
     rejection_reason: Optional[str] = None
@@ -624,6 +624,10 @@ class ApprovalOverrideRequest(BaseModel):
 
 class ApprovalResponse(ApprovalCreate):
     id: str
+    task_id: Optional[str] = None
+    report_id: Optional[str] = None
+    join_request_id: Optional[str] = None
+    target_route: Optional[str] = None
     reviewed_at: Optional[str] = None
     created_at: Optional[str] = None
 

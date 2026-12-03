@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useNavigate } from "react-router-dom";
 import { approvalsApi, aiApi } from "../api";
 import { ApprovalResponse } from "../types";
 import { useAuth } from "../contexts/AuthContext";
@@ -17,6 +18,7 @@ import {
 
 export default function Approvals() {
   const { user } = useAuth();
+  const navigate = useNavigate();
   const [approvals, setApprovals] = useState<ApprovalResponse[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<"ALL" | "PENDING" | "APPROVED" | "REJECTED">("ALL");
@@ -32,8 +34,10 @@ export default function Approvals() {
     "HiéraSync AI monitors faculty workflow and approval queues to avoid administrative delays."
   );
 
-  const isHodOrAdmin = user?.role === "HOD" || user?.role === "ADMIN";
-  const isAdmin = user?.role === "ADMIN";
+  const normalizedRole = (user?.role || "").toUpperCase();
+  const isHodOrAdmin = normalizedRole === "HOD" || normalizedRole === "ADMIN";
+  const isAdmin = normalizedRole === "ADMIN";
+  const isHod = normalizedRole === "HOD";
 
   useEffect(() => {
     fetchApprovals();
@@ -225,18 +229,35 @@ export default function Approvals() {
                 className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 hover:shadow-md transition-shadow flex flex-col justify-between"
               >
                 <div>
-                  <div className="flex items-center justify-between mb-3">
-                    <span
-                      className={`text-xs font-bold px-2.5 py-1 rounded-full uppercase tracking-wider ${
-                        item.priority === "High"
-                          ? "bg-red-50 text-red-600 border border-red-200"
-                          : item.priority === "Medium"
-                          ? "bg-orange-50 text-orange-600 border border-orange-200"
-                          : "bg-blue-50 text-blue-600 border border-blue-200"
-                      }`}
-                    >
-                      {item.priority || "Medium"} Priority
-                    </span>
+                  <div className="flex items-center justify-between gap-2 mb-3">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span
+                        className={`text-xs font-bold px-2.5 py-1 rounded-full uppercase tracking-wider ${
+                          item.priority === "High"
+                            ? "bg-red-50 text-red-600 border border-red-200"
+                            : item.priority === "Medium"
+                            ? "bg-orange-50 text-orange-600 border border-orange-200"
+                            : "bg-blue-50 text-blue-600 border border-blue-200"
+                        }`}
+                      >
+                        {item.priority || "Medium"} Priority
+                      </span>
+                      {item.item_type && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 uppercase tracking-wider">
+                          {item.item_type === "EVENT"
+                            ? "Calendar Event"
+                            : item.item_type === "TASK"
+                            ? "New Task"
+                            : item.item_type === "TASK_COMPLETION"
+                            ? "Task Completion"
+                            : item.item_type === "REPORT"
+                            ? "Work Report"
+                            : item.item_type === "JOIN_REQUEST"
+                            ? "Department Join"
+                            : item.item_type}
+                        </span>
+                      )}
+                    </div>
 
                     <span
                       className={`text-xs font-bold px-3 py-1 rounded-full flex items-center gap-1.5 ${
@@ -278,6 +299,17 @@ export default function Approvals() {
                         "{item.comments}"
                       </div>
                     )}
+                    {item.target_route && item.target_route !== "/approvals" && (
+                      <div className="pt-2 border-t border-slate-200/60">
+                        <button
+                          type="button"
+                          onClick={() => navigate(item.target_route!)}
+                          className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 hover:underline"
+                        >
+                          Open in {item.target_route.replace("/", "").replace("-", " ")} →
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -315,7 +347,7 @@ export default function Approvals() {
                           </button>
                         </div>
                       </div>
-                    ) : user?.role === "HOD" ? (
+                    ) : isHod ? (
                       /* ROUTINE HOD ACTION BUTTONS */
                       <div className="flex gap-2">
                         <button

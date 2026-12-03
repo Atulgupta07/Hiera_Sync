@@ -6,6 +6,7 @@ import TaskComments from './TaskComments';
 import TaskAttachments from './TaskAttachments';
 import TaskActivitySection from './TaskActivitySection';
 import TaskReports from './TaskReports';
+import { getTaskVerificationState } from '../../utils/taskVerification';
 import {
   CheckSquare,
   Square,
@@ -287,11 +288,12 @@ export default function TaskDetailsModal({
     }
   };
 
-  const verifiedProgress = currentTask.verified_progress || currentTask.progress || '0%';
+  const verState = getTaskVerificationState(currentTask);
+  const verifiedProgress = verState.verifiedProgress;
   const reportedProgress = currentTask.reported_progress || currentTask.progress || '0%';
   const isPendingVerification = currentTask.verification_status === 'PENDING' || currentTask.status === 'Awaiting Approval';
-  const isVerifiedApproved = (currentTask.verification_status || '').toUpperCase() === 'APPROVED';
-  const isTaskCompleted = ['COMPLETED', 'COMPLETE'].includes((currentTask.status || '').toUpperCase());
+  const isVerifiedApproved = verState.isVerifiedWork;
+  const isTaskCompleted = verState.isCompleted;
   const isCreationPending = (currentTask.approval_status || '').toUpperCase() === 'PENDING' || currentTask.status === 'Pending Approval';
   const isBlocked = (currentTask.dependency_status === 'BLOCKED' || depData.dependency_status === 'BLOCKED') && !isTaskCompleted;
 
@@ -318,10 +320,10 @@ export default function TaskDetailsModal({
               }`}>
                 {currentTask.status}
               </span>
-              {isVerifiedApproved && (
+              {verState.badgeLabel && (
                 <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center gap-1">
                   <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                  {isTaskCompleted ? 'Approved' : `Approved (${verifiedProgress})`}
+                  {verState.badgeLabel.replace(/^✓\s*/, '')}
                 </span>
               )}
               {!isVerifiedApproved && isPendingVerification && (
@@ -900,7 +902,7 @@ export default function TaskDetailsModal({
                               Approved & Completed (100%){currentTask.verified_by ? ` by ${currentTask.verified_by}` : ""}.
                             </span>
                           </div>
-                        ) : isVerifiedApproved && !isPendingVerification ? (
+                        ) : isVerifiedApproved && verState.verifiedProgNum > 0 && !isPendingVerification ? (
                           <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-semibold flex items-center gap-1.5">
                             <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                             <span>

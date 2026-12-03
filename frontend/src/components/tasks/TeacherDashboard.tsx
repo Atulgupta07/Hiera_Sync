@@ -6,6 +6,7 @@ import { CheckCircle, Clock, AlertCircle, PlayCircle, Calendar as CalendarIcon, 
 import TaskDetailsModal from "./TaskDetailsModal";
 import CreateTaskModal from "./CreateTaskModal";
 import { TaskCalendarView, TaskTimelineView } from "./TaskViews";
+import { getTaskVerificationState } from "../../utils/taskVerification";
 
 export default function TeacherDashboard() {
   const { user } = useAuth();
@@ -140,6 +141,7 @@ export default function TeacherDashboard() {
                         <tbody className="divide-y divide-slate-100">
                           {tasks.map(task => {
                             const editableBeforeApproval = canTeacherEditTask(task);
+                            const verState = getTaskVerificationState(task);
                             return (
                             <tr
                               key={task.id}
@@ -180,9 +182,14 @@ export default function TeacherDashboard() {
                                   }`}>
                                     {task.status || "Pending"}
                                   </span>
-                                  {(task.verification_status || "").toUpperCase() === "APPROVED" && (
+                                  {verState.badgeLabel && (
                                     <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                      ✓ Approved
+                                      {verState.badgeLabel}
+                                    </span>
+                                  )}
+                                  {!verState.badgeLabel && verState.isPendingReview && task.status !== 'Pending Approval' && (
+                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                                      Pending Review
                                     </span>
                                   )}
                                 </div>

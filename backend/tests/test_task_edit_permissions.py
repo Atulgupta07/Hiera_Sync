@@ -388,6 +388,65 @@ class TaskEditPermissionsTests(unittest.TestCase):
         self.assertEqual(body["status"], "TODO")
         self.assertEqual(self.fake_db.collections["approvals"]["app_tsk_1"]["status"], "Approved")
 
+    def test_new_and_legacy_unapproved_tasks_never_default_to_verified_approved(self):
+        # 1. HOD creating a new task must not default verification_status to APPROVED
+        create_resp = self.client.post(
+            "/api/v1/tasks/",
+            headers=self._auth_header("hod@sbjit.edu.in"),
+            json={
+                "title": "cae timetable",
+                "assigned": "Prof. Tanvi",
+                "assigned_id": "teacher_1",
+                "deadline": "2026-12-17",
+                "priority": "High",
+            },
+        )
+        self.assertEqual(create_resp.status_code, 200)
+        created = create_resp.json()
+        self.assertEqual(created["status"], "Pending")
+        self.assertEqual(created["verification_status"], "NOT_SUBMITTED")
+
+        # 2. Teacher creating a student task awaiting HOD approval must not be verification_status=APPROVED
+        t_resp = self.client.post(
+            "/api/v1/tasks/",
+            headers=self._auth_header("tanvi@sbjit.edu.in"),
+            json={
+                "title": "Lab Quiz",
+                "assigned": "Student Rep",
+                "assigned_id": "student_1",
+                "deadline": "2026-12-19",
+                "priority": "Medium",
+            },
+        )
+        self.assertEqual(t_resp.status_code, 200)
+        t_created = t_resp.json()
+        self.assertEqual(t_created["status"], "Pending Approval")
+        self.assertEqual(t_created["approval_status"], "PENDING")
+        self.assertEqual(t_created["verification_status"], "NOT_SUBMITTED")
+
+        # 3. Legacy unapproved task already saved with verification_status='APPROVED' and 0% progress is normalized
+        self.fake_db.collections["tasks"]["legacy_cae"] = {
+            "id": "legacy_cae",
+            "title": "cae timetable",
+            "assigned": "Prof. Tanvi",
+            "assigned_id": "teacher_1",
+            "creator_id": "hod_1",
+            "creator_role": "HOD",
+            "department_id": "dept_aiml",
+            "deadline": "2026-12-17",
+            "priority": "High",
+            "status": "Pending",
+            "progress": "0%",
+            "verified_progress": "0%",
+            "verification_status": "APPROVED",
+            "approval_status": "NOT_REQUIRED",
+            "is_active": True,
+        }
+        list_resp = self.client.get("/api/v1/tasks/", headers=self._auth_header("hod@sbjit.edu.in"))
+        self.assertEqual(list_resp.status_code, 200)
+        by_id = {item["id"]: item for item in list_resp.json()}
+        self.assertEqual(by_id["legacy_cae"]["verification_status"], "NOT_SUBMITTED")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

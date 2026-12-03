@@ -358,23 +358,27 @@ def normalize_event_dates(data: Dict[str, Any]) -> Dict[str, Any]:
 
 def find_department_hod(db: Client, department_id: Optional[str]) -> Optional[User]:
     """Finds the HOD user for a given department."""
-    if not department_id:
-        return None
-    # Check users with role HOD in this department
     users_ref = db.collection('users')
-    hod_query = users_ref.where('department_id', '==', department_id).where('role', '==', RoleEnum.HOD.value).stream()
-    hod_list = list(hod_query)
-    if hod_list:
-        return User(**hod_list[0].to_dict())
-    
-    # Alternatively check department doc hod_id
-    dept_doc = db.collection('departments').document(department_id).get()
-    if dept_doc.exists:
-        hod_id = dept_doc.to_dict().get('hod_id')
-        if hod_id:
-            u_doc = users_ref.document(hod_id).get()
-            if u_doc.exists:
-                return User(**u_doc.to_dict())
+    if department_id:
+        # Check users with role HOD in this department
+        hod_query = users_ref.where('department_id', '==', department_id).where('role', '==', RoleEnum.HOD.value).stream()
+        hod_list = list(hod_query)
+        if hod_list:
+            return User(**hod_list[0].to_dict())
+
+        # Alternatively check department doc hod_id
+        dept_doc = db.collection('departments').document(department_id).get()
+        if dept_doc.exists:
+            hod_id = dept_doc.to_dict().get('hod_id')
+            if hod_id:
+                u_doc = users_ref.document(hod_id).get()
+                if u_doc.exists:
+                    return User(**u_doc.to_dict())
+
+    # Fallback: locate active HOD account (handles legacy department_id strings like 'AIML')
+    fallback_hods = list(users_ref.where('role', '==', RoleEnum.HOD.value).limit(1).stream())
+    if fallback_hods:
+        return User(**fallback_hods[0].to_dict())
     return None
 
 @router.get("/", response_model=List[EventResponse])
@@ -1096,6 +1100,19 @@ def update_event(
                 })
                 update_data["approval_id"] = approval_id
                 update_data["approver_id"] = hod_user.id
+                try:
+                    trigger_notification(
+                        db=db,
+                        user_id=hod_user.id,
+                        notif_type="Approval",
+                        title=f"Rescheduled Event Approval: {update_data.get('title', old_data.get('title'))}",
+                        message=f"{current_user.name} rescheduled '{update_data.get('title', old_data.get('title'))}' from {old_start} to {new_start}, requiring your approval.",
+                        target_route="/approvals",
+                        priority=update_data.get("priority", old_data.get("priority", "High")),
+                        icon="📋"
+                    )
+                except Exception as e:
+                    logger.error(f"Failed to notify HOD on event reschedule: {e}")
 
     if "category" in update_data and "type" not in update_data:
         update_data["type"] = update_data["category"]

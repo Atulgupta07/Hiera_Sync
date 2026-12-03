@@ -322,6 +322,7 @@ export interface TaskResponse extends TaskCreate {
   creator_role?: string;
   approval_status?: string;
   approval_id?: string;
+  approved_by?: string;
   is_active?: boolean;
   risk_score?: number;
   risk_level?: "LOW" | "MEDIUM" | "HIGH";
@@ -352,6 +353,10 @@ export interface ApprovalUpdate {
 
 export interface ApprovalResponse extends ApprovalCreate {
   id: string;
+  task_id?: string;
+  report_id?: string;
+  join_request_id?: string;
+  target_route?: string;
   reviewed_at?: string;
   created_at?: string;
 }

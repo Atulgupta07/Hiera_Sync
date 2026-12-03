@@ -263,6 +263,29 @@ def calculate_task_risk(task: Dict[str, Any], faculty_workload: int = 1) -> Dict
     task["risk_factors"] = factors
     return task
 
+def normalize_task_verification(task: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Prevents legacy default verification_status='APPROVED' from appearing on
+    unapproved/unverified pending tasks when no reviewer or completion exists.
+    """
+    ver_status = (task.get("verification_status") or "").upper()
+    if ver_status == "APPROVED":
+        status_upper = (task.get("status") or "").upper()
+        approval_upper = (task.get("approval_status") or "").upper()
+        try:
+            v_num = int(str(task.get("verified_progress") or task.get("progress") or "0").replace("%", "").strip() or "0")
+        except Exception:
+            v_num = 0
+        has_reviewer = bool(task.get("verified_by") or task.get("verified_at") or task.get("approved_by"))
+        is_completed = status_upper in ["COMPLETED", "COMPLETE"]
+        if not is_completed and v_num == 0 and not has_reviewer and approval_upper != "APPROVED":
+            task["verification_status"] = (
+                "PENDING"
+                if (approval_upper == "PENDING" or status_upper == "PENDING APPROVAL")
+                else "NOT_SUBMITTED"
+            )
+    return task
+
 @router.get("/", response_model=List[TaskResponse])
 def get_tasks(
     priority: Optional[str] = None,
@@ -366,7 +389,7 @@ def get_tasks(
         # Calculate dynamic risk
         assignee_key = data.get("assigned_id") or data.get("assigned")
         workload = workload_map.get(assignee_key, 0)
-        data = calculate_task_risk(data, workload)
+        data = normalize_task_verification(calculate_task_risk(data, workload))
         
         tasks.append(data)
 
@@ -484,6 +507,9 @@ def create_task(
         db_task['approval_status'] = "PENDING"
         db_task['status'] = "Pending Approval"
         db_task['is_active'] = False
+        db_task['verification_status'] = "NOT_SUBMITTED"
+        db_task['verified_by'] = None
+        db_task['verified_at'] = None
         
         # Route to Department HOD
         from app.api.v1.events import find_department_hod
@@ -529,6 +555,10 @@ def create_task(
     else:
         db_task['approval_status'] = "NOT_REQUIRED"
         db_task['is_active'] = True
+        if str(db_task.get("status") or "").upper() not in ["COMPLETED", "COMPLETE"]:
+            db_task['verification_status'] = "NOT_SUBMITTED"
+            db_task['verified_by'] = None
+            db_task['verified_at'] = None
 
     # Save to Firestore
     db.collection('tasks').document(task_id).set(db_task)
@@ -595,7 +625,7 @@ def get_task(
             raise HTTPException(status_code=403, detail="Not authorized to view this task")
             
     # Quick dynamic risk calc (without full workload context)
-    return calculate_task_risk(data, 1)
+    return normalize_task_verification(calculate_task_risk(data, 1))
 
 @router.put("/{task_id}", response_model=TaskResponse)
 def update_task(
@@ -788,7 +818,7 @@ def update_task(
                 record_task_activity(db, task_id, 'SUBMITTED_FOR_REVIEW', current_user.id, current_user.name, prev_val=existing_data.get('status'), new_val='Awaiting Approval')
 
         doc_ref.update(filtered_update)
-        return doc_ref.get().to_dict()
+        return normalize_task_verification(doc_ref.get().to_dict())
 
     # Handle depends_on updates
     if 'depends_on' in update_data:
@@ -890,7 +920,7 @@ def update_task(
         approval_status=updated_result.get("status")
     )
 
-    return calculate_task_risk(updated_result, 1)
+    return normalize_task_verification(calculate_task_risk(updated_result, 1))
 
 @router.delete("/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_task(
@@ -1144,7 +1174,7 @@ def review_task(
                         icon="🚀"
                     )
 
-    return calculate_task_risk(updated_data, 1)
+    return normalize_task_verification(calculate_task_risk(updated_data, 1))
 
 
 
@@ -1253,7 +1283,7 @@ def add_work_log(task_id: str, work_log: WorkLogCreate, db: Client = Depends(get
     
     update_fields = {
         'reported_progress': new_progress,
-        'verification_status': 'PENDING' if c_val > v_val else task_data.get('verification_status', 'APPROVED')
+        'verification_status': 'PENDING' if c_val > v_val else task_data.get('verification_status', 'NOT_SUBMITTED')
     }
     if 'verified_progress' not in task_data:
         update_fields['verified_progress'] = old_progress
