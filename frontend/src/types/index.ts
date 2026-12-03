@@ -1,4 +1,4 @@
-export type RoleEnum = 'FACULTY' | 'ADMIN' | 'HOD' | 'STUDENT' | 'STUDENT_REP' | 'TEACHER';
+export type RoleEnum = 'FACULTY' | 'ADMIN' | 'HOD' | 'PRINCIPAL' | 'STUDENT' | 'STUDENT_REP' | 'TEACHER' | 'TA' | 'STAFF' | 'LAB_ASSISTANT';
 
 export interface UserBase {
   name: string;
@@ -20,6 +20,9 @@ export interface UserBase {
 export interface UserResponse extends UserBase {
   id: string;
   status: string;
+  email_verified?: boolean;
+  email_verification_sent?: boolean;
+  message?: string;
 }
 
 export interface LoginRequest {
@@ -314,6 +317,12 @@ export interface TaskUpdate {
 export interface TaskResponse extends TaskCreate {
   id: string;
   created_at?: string;
+  creator_id?: string;
+  creator_name?: string;
+  creator_role?: string;
+  approval_status?: string;
+  approval_id?: string;
+  is_active?: boolean;
   risk_score?: number;
   risk_level?: "LOW" | "MEDIUM" | "HIGH";
   risk_factors?: string[];

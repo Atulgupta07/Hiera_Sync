@@ -72,14 +72,27 @@ export const client = async <T>(endpoint: string, options: RequestOptions = {}):
     return result as T;
   } else {
     // Handle specific status codes
-    if (response.status === 401) {
+    if (response.status === 401 && !endpoint.startsWith('/auth/login') && !endpoint.startsWith('/auth/register')) {
       removeAuthToken();
       // We could trigger a global event here or let the AuthContext handle it based on token absence
       window.dispatchEvent(new CustomEvent('unauthorized'));
     }
 
     const errorData = await response.json().catch(() => null);
-    const errorMessage = errorData?.detail || errorData?.message || `API Error: ${response.statusText}`;
+    let errorMessage = '';
+    if (Array.isArray(errorData?.detail)) {
+      errorMessage = errorData.detail
+        .map((item: any) => item?.msg || (typeof item === 'string' ? item : 'Invalid input'))
+        .join(', ');
+    } else if (typeof errorData?.detail === 'string') {
+      errorMessage = errorData.detail;
+    } else if (typeof errorData?.message === 'string') {
+      errorMessage = errorData.message;
+    } else if (response.status >= 500) {
+      errorMessage = 'Server or database service is temporarily unavailable. Please try again shortly.';
+    } else {
+      errorMessage = `API Error: ${response.statusText || response.status}`;
+    }
     throw new ApiError(response.status, errorMessage, errorData);
   }
 };

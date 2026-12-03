@@ -6,9 +6,10 @@ interface TaskActivitySectionProps {
   taskId: string;
   role: string;
   onWorkLogAdded?: () => void;
+  canSubmitWorkLog?: boolean;
 }
 
-export default function TaskActivitySection({ taskId, role, onWorkLogAdded }: TaskActivitySectionProps) {
+export default function TaskActivitySection({ taskId, role, onWorkLogAdded, canSubmitWorkLog }: TaskActivitySectionProps) {
   const [activities, setActivities] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -19,6 +20,7 @@ export default function TaskActivitySection({ taskId, role, onWorkLogAdded }: Ta
   const [submitting, setSubmitting] = useState(false);
 
   const isHod = role === 'HOD' || role === 'ADMIN';
+  const showWorkLogForm = canSubmitWorkLog !== undefined ? canSubmitWorkLog : !isHod;
 
   const fetchData = async () => {
     try {
@@ -82,8 +84,8 @@ export default function TaskActivitySection({ taskId, role, onWorkLogAdded }: Ta
 
   return (
     <div className="space-y-4">
-      {/* Work Log Form - For Assignees (Faculty, Teachers, Students) */}
-      {!isHod && (
+      {/* Work Log Form - For Assignees (Faculty, Teachers, Students, or HOD on Admin directives) */}
+      {showWorkLogForm && (
         <div className="bg-indigo-50/50 p-4 rounded-xl border border-indigo-100 space-y-3">
           <div className="flex justify-between items-center">
             <h4 className="text-xs font-bold uppercase tracking-wider text-indigo-900 flex items-center gap-1.5">
