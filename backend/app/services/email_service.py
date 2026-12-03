@@ -1,39 +1,96 @@
 import smtplib
+from typing import Dict, Any
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from app.config.settings import settings
 from app.utils.logging import logger
 
+_PLACEHOLDER_VALUES = {
+    "your_email@example.com",
+    "your_password",
+    "your-email@example.com",
+    "changeme",
+    "example@example.com",
+}
+
+
 class EmailService:
     @staticmethod
-    def send_email(to_email: str, subject: str, html_body: str):
-        if not settings.SMTP_EMAIL or not settings.SMTP_PASSWORD:
-            logger.warning("SMTP credentials not set. Skipping email send.")
-            logger.info(f"Mock Email to {to_email} | Subject: {subject} | Body: {html_body}")
-            return
-
-        try:
-            msg = MIMEMultipart()
-            msg['From'] = settings.SMTP_EMAIL
-            msg['To'] = to_email
-            msg['Subject'] = subject
-
-            msg.attach(MIMEText(html_body, 'html'))
-
-            # Standard Gmail SMTP configuration
-            server = smtplib.SMTP('smtp.gmail.com', 587)
-            server.starttls()
-            server.login(settings.SMTP_EMAIL, settings.SMTP_PASSWORD)
-            text = msg.as_string()
-            server.sendmail(settings.SMTP_EMAIL, to_email, text)
-            server.quit()
-            
-            logger.info(f"Successfully sent email to {to_email}")
-        except Exception as e:
-            logger.error(f"Failed to send email to {to_email}: {str(e)}")
+    def _is_smtp_configured() -> bool:
+        email = (settings.SMTP_EMAIL or "").strip()
+        password = (settings.SMTP_PASSWORD or "").strip()
+        if not email or not password:
+            return False
+        if email.lower() in _PLACEHOLDER_VALUES or password.lower() in _PLACEHOLDER_VALUES:
+            return False
+        return True
 
     @staticmethod
-    def send_verification_email(to_email: str, verify_link: str):
+    def send_email(to_email: str, subject: str, html_body: str) -> Dict[str, Any]:
+        if not EmailService._is_smtp_configured():
+            logger.warning("SMTP credentials not configured or still using placeholder values. Skipping email send.")
+            return {
+                "sent": False,
+                "code": "SMTP_NOT_CONFIGURED",
+                "error": "Email delivery is not configured on the server.",
+            }
+
+        msg = MIMEMultipart()
+        msg["From"] = settings.SMTP_EMAIL.strip()
+        msg["To"] = to_email
+        msg["Subject"] = subject
+        msg.attach(MIMEText(html_body, "html"))
+
+        server = None
+        try:
+            host = (settings.SMTP_HOST or "smtp.gmail.com").strip()
+            port = int(settings.SMTP_PORT or 587)
+            timeout = int(settings.SMTP_TIMEOUT or 10)
+
+            if settings.SMTP_USE_SSL or port == 465:
+                server = smtplib.SMTP_SSL(host, port, timeout=timeout)
+            else:
+                server = smtplib.SMTP(host, port, timeout=timeout)
+                if settings.SMTP_USE_TLS:
+                    server.ehlo()
+                    server.starttls()
+                    server.ehlo()
+
+            server.login(settings.SMTP_EMAIL.strip(), settings.SMTP_PASSWORD)
+            server.sendmail(settings.SMTP_EMAIL.strip(), to_email, msg.as_string())
+            logger.info(f"Successfully sent email to {to_email}")
+            return {"sent": True, "code": "SENT", "error": None}
+
+        except smtplib.SMTPAuthenticationError:
+            logger.error(f"Failed to send email to {to_email}: SMTP authentication failed.")
+            return {
+                "sent": False,
+                "code": "EMAIL_AUTH_FAILED",
+                "error": "Email delivery failed due to SMTP authentication error.",
+            }
+        except smtplib.SMTPServerDisconnected as e:
+            logger.error(f"Failed to send email to {to_email}: {e}")
+            return {
+                "sent": False,
+                "code": "EMAIL_CONNECTION_CLOSED",
+                "error": "Email server closed the connection unexpectedly.",
+            }
+        except (smtplib.SMTPConnectError, smtplib.SMTPException, TimeoutError, OSError) as e:
+            logger.error(f"Failed to send email to {to_email}: {type(e).__name__}: {e}")
+            return {
+                "sent": False,
+                "code": "EMAIL_DELIVERY_FAILED",
+                "error": "Unable to deliver email through SMTP server.",
+            }
+        finally:
+            if server is not None:
+                try:
+                    server.quit()
+                except Exception:
+                    pass
+
+    @staticmethod
+    def send_verification_email(to_email: str, verify_link: str) -> Dict[str, Any]:
         subject = "Verify your CampusPulse Account"
         html = f"""
         <html>
@@ -45,10 +102,10 @@ class EmailService:
             </body>
         </html>
         """
-        EmailService.send_email(to_email, subject, html)
+        return EmailService.send_email(to_email, subject, html)
 
     @staticmethod
-    def send_password_reset_email(to_email: str, reset_link: str):
+    def send_password_reset_email(to_email: str, reset_link: str) -> Dict[str, Any]:
         subject = "CampusPulse Password Reset Request"
         html = f"""
         <html>
@@ -60,9 +117,10 @@ class EmailService:
             </body>
         </html>
         """
-        EmailService.send_email(to_email, subject, html)
+        return EmailService.send_email(to_email, subject, html)
+
     @staticmethod
-    def send_welcome_employee_email(to_email: str, name: str, password: str):
+    def send_welcome_employee_email(to_email: str, name: str, password: str) -> Dict[str, Any]:
         subject = "Welcome to CampusPulse - Your Account Details"
         html = f"""
         <html>
@@ -76,4 +134,4 @@ class EmailService:
             </body>
         </html>
         """
-        EmailService.send_email(to_email, subject, html)
+        return EmailService.send_email(to_email, subject, html)
