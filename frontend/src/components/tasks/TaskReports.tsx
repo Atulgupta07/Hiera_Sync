@@ -18,13 +18,17 @@ interface TaskReportsProps {
   role: string;
   currentVerifiedProgress?: string;
   onReportReviewed?: () => void;
+  canSubmitReport?: boolean;
+  canReviewReports?: boolean;
 }
 
 export default function TaskReports({ 
   taskId, 
   role, 
   currentVerifiedProgress = "0%",
-  onReportReviewed 
+  onReportReviewed,
+  canSubmitReport,
+  canReviewReports
 }: TaskReportsProps) {
   const [reports, setReports] = useState<ReportResponse[]>([]);
   const [loading, setLoading] = useState(true);
@@ -40,6 +44,8 @@ export default function TaskReports({
   const [reviewNotes, setReviewNotes] = useState<string>('');
 
   const isHod = role === 'HOD' || role === 'ADMIN';
+  const allowSubmit = canSubmitReport !== undefined ? canSubmitReport : !isHod;
+  const allowReview = canReviewReports !== undefined ? canReviewReports : isHod;
 
   useEffect(() => {
     fetchReports();
@@ -148,7 +154,7 @@ export default function TaskReports({
             Official Verified Progress: <strong className="text-emerald-700">{currentVerifiedProgress}</strong> • Claimed progress requires HOD verification before taking effect.
           </p>
         </div>
-        {!isHod && (
+        {allowSubmit && (
           <button 
             type="button"
             onClick={() => handleOpenSubmit()}
@@ -376,8 +382,8 @@ export default function TaskReports({
 
               {/* Action buttons */}
               <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3">
-                {/* Faculty resubmit option for rejected/revision reports */}
-                {!isHod && (report.status === 'REJECTED' || report.status === 'REVISION_REQUIRED' || report.status === 'RECHECK') && (
+                {/* Worker resubmit option for rejected/revision reports */}
+                {allowSubmit && (report.status === 'REJECTED' || report.status === 'REVISION_REQUIRED' || report.status === 'RECHECK') && (
                   <button
                     type="button"
                     onClick={() => handleOpenSubmit(report)}
@@ -388,7 +394,7 @@ export default function TaskReports({
                 )}
 
                 {/* HOD/Admin review buttons */}
-                {isHod && report.status === 'SUBMITTED' && (
+                {allowReview && report.status === 'SUBMITTED' && (
                   <div className="flex gap-2 w-full">
                     <button 
                       type="button"

@@ -50,8 +50,12 @@ export default function Dashboard() {
 
   const [loading, setLoading] = useState(true);
 
+  const normalizedRole = (user?.role || "").trim().toUpperCase();
+  const isStudentRole = normalizedRole === "STUDENT" || normalizedRole === "STUDENT_REP";
+  const isFacultyRole = ["FACULTY", "TEACHER", "TA", "STAFF", "LAB_ASSISTANT"].includes(normalizedRole);
+
   useEffect(() => {
-    if (user?.role === "FACULTY" || user?.role === "STUDENT" || user?.role === "STUDENT_REP") return; // No need to fetch admin stats
+    if (isFacultyRole || isStudentRole) return; // No need to fetch admin stats
 
     const fetchData = async () => {
       try {
@@ -81,13 +85,13 @@ export default function Dashboard() {
     };
 
     fetchData();
-  }, [user?.role]);
+  }, [isFacultyRole, isStudentRole]);
 
-  if (user?.role === "STUDENT" || user?.role === "STUDENT_REP") {
+  if (isStudentRole) {
     return <StudentDashboard />;
   }
 
-  if (user?.role === "FACULTY") {
+  if (isFacultyRole) {
     return <FacultyDashboard />;
   }
 
