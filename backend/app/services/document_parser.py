@@ -48,25 +48,43 @@ def validate_pdf_content(file_path: str, max_bytes: int = 15 * 1024 * 1024, max_
         if header != b"%PDF-":
             raise ValueError("Invalid PDF format: file header signature is not a valid PDF.")
 
-    import fitz  # PyMuPDF
     try:
-        doc = fitz.open(file_path)
-    except Exception as e:
-        raise ValueError(f"Corrupted or invalid PDF file: {str(e)}")
+        import fitz  # PyMuPDF (optional)
+    except ImportError:
+        fitz = None
 
-    if doc.is_encrypted:
+    if fitz is not None:
+        try:
+            doc = fitz.open(file_path)
+        except Exception as e:
+            raise ValueError(f"Corrupted or invalid PDF file: {str(e)}")
+
+        if doc.is_encrypted:
+            doc.close()
+            raise ValueError("Password-protected or encrypted PDFs are not supported. Please remove the password and retry.")
+
+        page_count = len(doc)
         doc.close()
-        raise ValueError("Password-protected or encrypted PDFs are not supported. Please remove the password and retry.")
+    else:
+        from pypdf import PdfReader
+        try:
+            reader = PdfReader(file_path)
+        except Exception as e:
+            raise ValueError(f"Corrupted or invalid PDF file: {str(e)}")
 
-    page_count = len(doc)
+        if reader.is_encrypted:
+            raise ValueError("Password-protected or encrypted PDFs are not supported. Please remove the password and retry.")
+
+        try:
+            page_count = len(reader.pages)
+        except Exception as e:
+            raise ValueError(f"Corrupted or invalid PDF file: {str(e)}")
+
     if page_count == 0:
-        doc.close()
         raise ValueError("The uploaded PDF document contains no pages.")
     if page_count > max_pages:
-        doc.close()
         raise ValueError(f"PDF exceeds maximum page limit of {max_pages} pages (has {page_count} pages).")
 
-    doc.close()
     return page_count, True
 
 
@@ -94,8 +112,13 @@ def sanitize_ocr_artifacts(text: str) -> str:
     return text.strip()
 
 
-def _ocr_page_image(page, tesseract_cmd: Optional[str]) -> str:
-    """Renders a PyMuPDF page to an image and runs Tesseract OCR."""
+def _ocr_page_image(
+    tesseract_cmd: Optional[str],
+    fitz_page=None,
+    file_path: Optional[str] = None,
+    page_idx: int = 0
+) -> str:
+    """Renders a PDF page to an image (via PyMuPDF or pypdfium2) and runs Tesseract OCR."""
     if not tesseract_cmd:
         logger.warning("Tesseract OCR not configured/available. Skipping OCR fallback.")
         return ""
@@ -104,15 +127,25 @@ def _ocr_page_image(page, tesseract_cmd: Optional[str]) -> str:
         from PIL import Image
         pytesseract.pytesseract.tesseract_cmd = tesseract_cmd
 
-        # Render at 150 dpi for fast, crisp OCR
-        pix = page.get_pixmap(dpi=150)
-        img_bytes = pix.tobytes("png")
-        image = Image.open(io.BytesIO(img_bytes))
+        if fitz_page is not None:
+            pix = fitz_page.get_pixmap(dpi=150)
+            image = Image.open(io.BytesIO(pix.tobytes("png")))
+        elif file_path:
+            import pypdfium2 as pdfium
+            pdf_doc = pdfium.PdfDocument(file_path)
+            try:
+                page = pdf_doc[page_idx]
+                bitmap = page.render(scale=150 / 72)
+                image = bitmap.to_pil()
+            finally:
+                pdf_doc.close()
+        else:
+            return ""
 
         ocr_text = pytesseract.image_to_string(image, config="--psm 6")
         return ocr_text or ""
     except Exception as e:
-        logger.warning(f"OCR execution failed on page {page.number + 1}: {e}")
+        logger.warning(f"OCR execution failed on page {page_idx + 1}: {e}")
         return ""
 
 
@@ -120,10 +153,9 @@ def _parse_pdf_smart(file_path: str) -> Dict[str, Any]:
     """
     Multi-stage PDF extraction:
     1. Validate content and page count limits.
-    2. Per-page PyMuPDF digital text extraction.
-    3. Per-page table extraction.
-    4. If digital text on a page is sparse (< 50 chars) or table structure is missed,
-       applies Tesseract OCR as a fallback.
+    2. Per-page digital text extraction (PyMuPDF if installed, otherwise pypdf/pdfplumber).
+    3. Per-page table extraction using pdfplumber.
+    4. If digital text on a page is sparse (< 50 chars), applies Tesseract OCR as a fallback.
     5. Preserves page numbers, source methods, and row layouts.
     """
     from app.config.settings import settings
@@ -134,14 +166,22 @@ def _parse_pdf_smart(file_path: str) -> Dict[str, Any]:
     )
 
     tess_cmd = get_tesseract_cmd()
-    import fitz
+    try:
+        import fitz  # PyMuPDF (optional)
+    except ImportError:
+        fitz = None
 
-    doc = fitz.open(file_path)
+    fitz_doc = fitz.open(file_path) if fitz is not None else None
+    pypdf_reader = None
+    if fitz_doc is None:
+        from pypdf import PdfReader
+        pypdf_reader = PdfReader(file_path)
+
     pages_result = []
     combined_text_parts = []
     all_tables: List[List[str]] = []
 
-    # Table extraction using pdfplumber if available
+    # Table & text fallback extraction using pdfplumber if available
     pdfplumber_doc = None
     try:
         import pdfplumber
@@ -149,73 +189,93 @@ def _parse_pdf_smart(file_path: str) -> Dict[str, Any]:
     except Exception as e:
         logger.debug(f"pdfplumber not available for table extraction: {e}")
 
-    for page_idx in range(len(doc)):
-        page = doc[page_idx]
-        page_num = page_idx + 1
-        page_header = f"--- Page {page_num} ---"
+    try:
+        for page_idx in range(page_count):
+            page_num = page_idx + 1
+            page_header = f"--- Page {page_num} ---"
 
-        digital_text = page.get_text("text").strip()
-        method_used = "DIGITAL_TEXT"
-        page_content = digital_text
-        page_tables_rows: List[List[str]] = []
+            fitz_page = fitz_doc[page_idx] if fitz_doc is not None else None
+            if fitz_page is not None:
+                digital_text = (fitz_page.get_text("text") or "").strip()
+            else:
+                digital_text = (pypdf_reader.pages[page_idx].extract_text() or "").strip()
 
-        if pdfplumber_doc and page_idx < len(pdfplumber_doc.pages):
+            method_used = "DIGITAL_TEXT"
+            page_content = digital_text
+            page_tables_rows: List[List[str]] = []
+
+            if pdfplumber_doc and page_idx < len(pdfplumber_doc.pages):
+                try:
+                    plum_page = pdfplumber_doc.pages[page_idx]
+                    if fitz_doc is None:
+                        plum_text = (plum_page.extract_text() or "").strip()
+                        if len(plum_text) > len(page_content):
+                            page_content = plum_text
+                            digital_text = plum_text
+
+                    extracted_tables = plum_page.extract_tables() or []
+                    for tbl in extracted_tables:
+                        for row in (tbl or []):
+                            if row is None:
+                                continue
+                            cleaned = [
+                                str(c).strip().replace("\n", " ") if c is not None else ""
+                                for c in row
+                            ]
+                            if any(cleaned):
+                                page_tables_rows.append(cleaned)
+                                all_tables.append(cleaned)
+                except Exception as e:
+                    logger.debug(f"pdfplumber error on page {page_num}: {e}")
+
+            # OCR fallback condition: less than 50 non-whitespace characters
+            raw_char_count = len(re.sub(r'\s+', '', digital_text))
+            is_scanned = raw_char_count < 50
+
+            if is_scanned and tess_cmd:
+                ocr_text = _ocr_page_image(
+                    tess_cmd,
+                    fitz_page=fitz_page,
+                    file_path=file_path,
+                    page_idx=page_idx
+                ).strip()
+                if len(ocr_text) > raw_char_count:
+                    method_used = "OCR"
+                    page_content = ocr_text
+            elif not is_scanned and page_tables_rows:
+                method_used = "DIGITAL_TABLES"
+
+            cleaned_page_text = sanitize_ocr_artifacts(page_content)
+
+            page_lines = [page_header]
+            if page_tables_rows:
+                page_lines.append(f"[Table Rows Page {page_num}]")
+                for r in page_tables_rows:
+                    page_lines.append(" | ".join(r))
+            if cleaned_page_text:
+                page_lines.append(cleaned_page_text)
+
+            formatted_page = "\n".join(page_lines)
+            combined_text_parts.append(formatted_page)
+
+            pages_result.append({
+                "page_number": page_num,
+                "char_count": len(cleaned_page_text),
+                "method": method_used,
+                "text": cleaned_page_text,
+                "tables": page_tables_rows
+            })
+    finally:
+        if pdfplumber_doc:
             try:
-                plum_page = pdfplumber_doc.pages[page_idx]
-                extracted_tables = plum_page.extract_tables() or []
-                for tbl in extracted_tables:
-                    for row in (tbl or []):
-                        if row is None:
-                            continue
-                        cleaned = [
-                            str(c).strip().replace("\n", " ") if c is not None else ""
-                            for c in row
-                        ]
-                        if any(cleaned):
-                            page_tables_rows.append(cleaned)
-                            all_tables.append(cleaned)
-            except Exception as e:
-                logger.debug(f"pdfplumber error on page {page_num}: {e}")
-
-        # OCR fallback condition: less than 50 non-whitespace characters
-        raw_char_count = len(re.sub(r'\s+', '', digital_text))
-        is_scanned = raw_char_count < 50
-
-        if is_scanned and tess_cmd:
-            ocr_text = _ocr_page_image(page, tess_cmd).strip()
-            if len(ocr_text) > raw_char_count:
-                method_used = "OCR"
-                page_content = ocr_text
-        elif not is_scanned and page_tables_rows:
-            method_used = "DIGITAL_TABLES"
-
-        cleaned_page_text = sanitize_ocr_artifacts(page_content)
-
-        page_lines = [page_header]
-        if page_tables_rows:
-            page_lines.append(f"[Table Rows Page {page_num}]")
-            for r in page_tables_rows:
-                page_lines.append(" | ".join(r))
-        if cleaned_page_text:
-            page_lines.append(cleaned_page_text)
-
-        formatted_page = "\n".join(page_lines)
-        combined_text_parts.append(formatted_page)
-
-        pages_result.append({
-            "page_number": page_num,
-            "char_count": len(cleaned_page_text),
-            "method": method_used,
-            "text": cleaned_page_text,
-            "tables": page_tables_rows
-        })
-
-    if pdfplumber_doc:
-        try:
-            pdfplumber_doc.close()
-        except Exception:
-            pass
-    doc.close()
+                pdfplumber_doc.close()
+            except Exception:
+                pass
+        if fitz_doc is not None:
+            try:
+                fitz_doc.close()
+            except Exception:
+                pass
 
     full_text = "\n\n".join(combined_text_parts)
     return {
