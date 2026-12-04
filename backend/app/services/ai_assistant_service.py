@@ -11,7 +11,13 @@ from app.services.goals_service import can_view_goal, enrich_goal, get_role_str,
 from app.utils.logging import logger
 
 
-GEMINI_MODELS = ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash")
+GEMINI_MODELS = (
+    "gemini-3.5-flash-lite",
+    "gemini-flash-lite-latest",
+    "gemini-flash-latest",
+    "gemini-3.8-flash",
+    "gemini-2.5-flash",
+)
 
 
 def is_gemini_configured() -> bool:

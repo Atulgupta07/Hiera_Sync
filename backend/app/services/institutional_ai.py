@@ -181,7 +181,7 @@ DOCUMENT CONTENT:
 """
     raw_output = None
     last_err = None
-    for model_name in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"):
+    for model_name in ("gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-flash-latest", "gemini-3.8-flash", "gemini-2.5-flash"):
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
         data = {
             "contents": [{"parts": [{"text": prompt}]}],
@@ -241,6 +241,7 @@ DOCUMENT CONTENT:
                 "description": notes,
                 "location": (ev.get("location") or "").strip(),
                 "confidence": float(ev.get("confidence") or (0.65 if needs_review else 0.95)),
+                "needs_review": needs_review,
                 "review_status": "FLAGGED" if needs_review else "PENDING",
                 "uncertainty_reason": "Needs manual review" if needs_review else None,
                 "is_tentative": is_tent,
@@ -691,7 +692,6 @@ def _query_calendar_with_gemini(question: str, events: List[Dict[str, Any]], cur
         f"Today's Reference Date: {datetime.utcnow().strftime('%Y-%m-%d')} ({datetime.utcnow().strftime('%A, %d %B %Y')})\n"
     )
     
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={api_key}"
     data = {
         "contents": [
             {
@@ -705,14 +705,24 @@ def _query_calendar_with_gemini(question: str, events: List[Dict[str, Any]], cur
             "temperature": 0.0
         }
     }
-    
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(data).encode('utf-8'),
-        headers={'Content-Type': 'application/json'}
-    )
-    response = urllib.request.urlopen(req, timeout=15)
-    result = json.loads(response.read().decode('utf-8'))
+    payload_bytes = json.dumps(data).encode('utf-8')
+    result = None
+    last_err = None
+    for model_name in ("gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-flash-latest", "gemini-3.8-flash", "gemini-2.5-flash"):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+        try:
+            req = urllib.request.Request(
+                url,
+                data=payload_bytes,
+                headers={'Content-Type': 'application/json'}
+            )
+            with urllib.request.urlopen(req, timeout=15) as response:
+                result = json.loads(response.read().decode('utf-8'))
+            break
+        except Exception as e:
+            last_err = e
+    if result is None:
+        raise RuntimeError(f"All Gemini calendar query attempts failed: {last_err}")
     return result['candidates'][0]['content']['parts'][0]['text'].strip()
 
 def _query_calendar_local_engine(question: str, events: List[Dict[str, Any]]) -> str:

@@ -217,7 +217,7 @@ def get_ai_context_summary(
         "department_name": ctx["department_name"],
         "user_role": ctx["role"],
         "gemini_configured": gemini_ready,
-        "active_engine": "Gemini 2.5 Flash" if gemini_ready else "Local Context Intelligence Engine",
+        "active_engine": "Gemini 3.5 Flash Lite" if gemini_ready else "Local Context Intelligence Engine",
         "my_open_tasks": len(ctx["my_open_tasks"]),
         "overdue_tasks": len(ctx["overdue_tasks"]),
         "high_risk_tasks": len(ctx["high_risk_tasks"]),
