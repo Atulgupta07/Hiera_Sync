@@ -183,9 +183,9 @@ export interface EventResponse extends EventCreate {
 export interface InstitutionalEventItem {
   id?: string;
   title: string;
-  date: string;
-  start_date: string;
-  end_date?: string;
+  date?: string | null;
+  start_date?: string | null;
+  end_date?: string | null;
   category: string;
   description?: string;
   teaching_learning_notes?: string;
@@ -389,6 +389,9 @@ export interface AIChatRequest {
 export interface AIChatResponse {
   user: string;
   ai: string;
+  engine?: string;
+  latency_ms?: number;
+  suggested_followups?: string[];
 }
 
 export interface AIChatHistoryItem {
@@ -396,8 +399,27 @@ export interface AIChatHistoryItem {
   user_id: string;
   message: string;
   response: string;
+  engine?: string;
+  latency_ms?: number;
   created_at: string;
   timestamp_readable: string;
+}
+
+export interface AIContextSummaryResponse {
+  department_name: string;
+  user_role: string;
+  gemini_configured: boolean;
+  active_engine: string;
+  my_open_tasks: number;
+  overdue_tasks: number;
+  high_risk_tasks: number;
+  active_goals: number;
+  at_risk_goals: number;
+  overdue_milestones: number;
+  pending_approvals: number;
+  pending_proposals: number;
+  upcoming_events: number;
+  unread_notifications: number;
 }
 
 export interface AcademicCalendarUploadResponse {
@@ -504,34 +526,210 @@ export interface TaskAttachmentResponse {
 export interface GoalMilestoneCreate {
   title: string;
   description: string;
+  start_date?: string;
   due_date: string;
   order: number;
   status?: string;
+  priority?: string;
+  weight?: number;
+  assigned_faculty_id?: string;
+  task_completion_contributes?: boolean;
 }
 
 export interface GoalMilestoneResponse extends GoalMilestoneCreate {
   id: string;
   goal_id: string;
+  assigned_faculty_name?: string;
+  linked_task_ids?: string[];
+  linked_event_ids?: string[];
+  completion_evidence?: string;
+  verification_status?: string;
+  verification_comments?: string;
+  progress?: number;
   completed_at?: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface GoalCheckinResponse {
+  id: string;
+  goal_id: string;
+  milestone_id?: string;
+  user_id: string;
+  user_name: string;
+  user_role: string;
+  message: string;
+  created_at: string;
+}
+
+export interface GoalEvidenceResponse {
+  id: string;
+  goal_id: string;
+  milestone_id?: string;
+  submitted_by: string;
+  submitted_by_name: string;
+  evidence_type: string;
+  title: string;
+  description?: string;
+  file_id?: string;
+  file_url?: string;
+  filename?: string;
+  status: string;
+  reviewed_by?: string;
+  reviewed_by_name?: string;
+  review_comments?: string;
+  created_at: string;
+  reviewed_at?: string;
+}
+
+export interface GoalActivityResponse {
+  id: string;
+  goal_id: string;
+  user_id: string;
+  user_name?: string;
+  user_role: string;
+  action_type: string;
+  description: string;
+  timestamp: string;
+  related_entity_id?: string;
+}
+
+export interface GoalTemplate {
+  id: string;
+  name: string;
+  category: string;
+  priority: string;
+  target_metric: string;
+  target_value: number;
+  target_unit: string;
+  measurement_method: string;
+  expected_outcome: string;
+  description: string;
+  milestones: Array<{
+    title: string;
+    description: string;
+    order: number;
+    weight: number;
+    offset_days: number;
+  }>;
+}
+
+export interface GoalProposalCreate {
+  title: string;
+  description: string;
+  category: string;
+  academic_year: string;
+  semester: string;
+  proposed_start_date: string;
+  proposed_target_date: string;
+  target_metric?: string;
+  target_value?: number;
+  target_unit?: string;
+  expected_outcome?: string;
+  suggested_lead_faculty_id?: string;
+  suggested_supporting_faculty_ids?: string[];
+  supporting_document_url?: string;
+  supporting_document_name?: string;
+  department_id?: string;
+}
+
+export interface GoalProposalResponse extends GoalProposalCreate {
+  id: string;
+  proposer_id: string;
+  proposer_name: string;
+  proposer_role: string;
+  status: 'PENDING_REVIEW' | 'UNDER_REVIEW' | 'REVISION_REQUESTED' | 'APPROVED' | 'REJECTED';
+  reviewer_id?: string;
+  reviewer_name?: string;
+  reviewer_comments?: string;
+  review_history: Array<{
+    action: string;
+    actor_id: string;
+    actor_name: string;
+    actor_role?: string;
+    comments?: string;
+    timestamp: string;
+  }>;
+  converted_goal_id?: string;
+  created_at: string;
+  updated_at: string;
+  reviewed_at?: string;
 }
 
 export interface DepartmentGoalCreate {
   title: string;
   description: string;
   category?: string;
+  academic_year?: string;
+  semester?: string;
+  priority?: string;
   start_date: string;
   target_date: string;
   status?: string;
+  department_id?: string | null;
+  lead_faculty_id?: string;
+  supporting_faculty_ids?: string[];
+  target_metric?: string;
+  target_value?: number;
+  target_unit?: string;
+  measurement_method?: string;
+  expected_outcome?: string;
+  achieved_value?: number;
+  template_id?: string;
+  initial_milestones?: GoalMilestoneCreate[];
 }
 
 export interface DepartmentGoalResponse extends DepartmentGoalCreate {
   id: string;
   owner_id: string;
+  owner_name?: string;
+  created_by?: string;
+  created_by_role?: string;
+  lead_faculty_name?: string;
+  supporting_faculty_names?: string[];
+  health_status?: string;
+  health_warnings?: string[];
+  hold_reason?: string;
+  milestone_ids?: string[];
+  source_proposal_id?: string;
+  approved_by?: string;
+  approved_by_name?: string;
+  approved_at?: string;
+  completed_at?: string;
+  completion_requested?: boolean;
+  completion_requested_by?: string;
+  completion_requested_at?: string;
+  is_archived?: boolean;
+  progress?: number;
+  progress_pct?: string;
+  linked_tasks_count?: number;
+  completed_tasks_count?: number;
+  linked_events_count?: number;
   created_at: string;
   updated_at: string;
   milestones: GoalMilestoneResponse[];
+  linked_tasks?: Array<{
+    id: string;
+    title: string;
+    status: string;
+    assigned?: string;
+    assigned_id?: string;
+    deadline?: string;
+    priority?: string;
+    milestone_id?: string;
+  }>;
+  linked_events?: Array<{
+    id: string;
+    title: string;
+    start_date: string;
+    end_date?: string;
+    status: string;
+    category?: string;
+    location?: string;
+  }>;
+  checkins?: GoalCheckinResponse[];
+  evidence?: GoalEvidenceResponse[];
+  activity_history?: GoalActivityResponse[];
 }
 
 export interface AIPriorityItem {

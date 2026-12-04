@@ -3,6 +3,7 @@ import {
   AIChatRequest, 
   AIChatResponse,
   AIChatHistoryItem,
+  AIContextSummaryResponse,
   AIDashboardSummaryResponse,
   AIReportResponse,
   AIChecklistResponse
@@ -14,6 +15,7 @@ export const aiApi = {
   getHistory: () => client<AIChatHistoryItem[]>('/ai/history'),
   clearHistory: () => client<{ message: string }>('/ai/history', { method: 'DELETE' }),
   getDashboardSummary: () => client<AIDashboardSummaryResponse>('/ai/dashboard-summary'),
+  getContextSummary: () => client<AIContextSummaryResponse>('/ai/context-summary'),
   generateReport: () => client<AIReportResponse>('/ai/generate-report', { data: {} }),
   getCalendarInsights: () => client<any>('/ai/calendar-insights'),
   getApprovalSuggestions: () => client<any>('/ai/approval-suggestions'),

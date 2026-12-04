@@ -40,27 +40,26 @@ def check_duplicate_event(
         ex_title = normalize_text(ex.get("title", ""))
         ex_start = ex.get("start_date") or ex.get("date", "")
         ex_end = ex.get("end_date") or ex_start
-        ex_cat = normalize_text(ex.get("category", "") or ex.get("type", ""))
 
-        # Signal 1: Title match (exact or sub-phrase)
-        title_match = (cand_title == ex_title) or (len(cand_title) > 6 and cand_title in ex_title) or (len(ex_title) > 6 and ex_title in cand_title)
+        if len(cand_title) < 4 or len(ex_title) < 4 or not ex_start:
+            continue
+
+        # Signal 1: Title match (exact or substantial sub-phrase)
+        title_match = (
+            (cand_title == ex_title)
+            or (len(cand_title) > 6 and cand_title in ex_title)
+            or (len(ex_title) > 6 and ex_title in cand_title)
+        )
 
         # Signal 2: Date overlap or equality
-        date_match = (cand_start == ex_start) or (cand_start == ex_end) or (cand_end == ex_start)
-
-        # Signal 3: Category similarity
-        cat_match = (cand_cat == ex_cat) or ("exam" in cand_cat and "exam" in ex_cat)
+        date_match = (
+            (cand_start == ex_start)
+            or (cand_start == ex_end)
+            or (cand_end == ex_start)
+        )
 
         if title_match and date_match:
             reason = f"Matches existing calendar event '{ex.get('title')}' on {ex_start}"
-            return {
-                "is_duplicate": True,
-                "duplicate_of_id": ex_id,
-                "duplicate_reason": reason
-            }
-        elif title_match and cat_match and not date_match:
-            # Revised date candidate
-            reason = f"Potential date change for '{ex.get('title')}' (was: {ex_start}, now: {cand_start})"
             return {
                 "is_duplicate": True,
                 "duplicate_of_id": ex_id,

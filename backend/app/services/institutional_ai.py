@@ -30,12 +30,15 @@ CATEGORY_KEYWORDS = {
     ],
     "Examination": [
         "examination", "end sem", "final exam", "university exam", "practical exam",
-        "oral exam", "viva", "re-exam", "backlog exam", "external exam", "theory exam"
+        "oral exam", "viva", "re-exam", "backlog exam", "external exam", "theory exam",
+        "cae-i", "cae-ii", "resit", "answer book", "answer-book", "grades to coe"
     ],
     "Teaching & Learning": [
         "commencement of classes", "instruction", "syllabus", "course commencement",
         "academic session", "curriculum review", "attendance review", "academic audit",
-        "teaching", "class start", "lecture commencement"
+        "teaching", "class start", "lecture commencement", "feedback", "detention",
+        "warning letter", "time-table", "time table", "remedial", "survey",
+        "value added", "review seminar", "project title", "slow learner", "class representatives"
     ],
     "Faculty Development": [
         "faculty development", "fdp", "pedagogy", "sttp", "teacher training",
@@ -50,7 +53,8 @@ CATEGORY_KEYWORDS = {
     ],
     "Meeting": [
         "meeting", "pac", "dac", "board of studies", "bos", "iqac", "council",
-        "department meeting", "faculty meeting", "review meeting", "committee meeting"
+        "department meeting", "faculty meeting", "review meeting", "committee meeting",
+        "parent-teacher"
     ],
     "Holiday": [
         "holiday", "vacation", "diwali", "republic day", "independence day",
@@ -134,246 +138,416 @@ def extract_calendar_from_text(text: str, filename: str) -> List[Dict[str, Any]]
 def _extract_with_gemini(text: str, api_key: str) -> List[Dict[str, Any]]:
     """Calls Gemini with strict schema instructions to extract academic calendar entries."""
     prompt = f"""
-You are an expert academic calendar analyzer for an educational institution.
-Analyze the following academic calendar document and extract all date-wise institutional activities and academic events.
+You are an academic calendar extraction assistant. Read the uploaded document across all pages and all sections (such as Teaching Learning, Examination and Remedial Classes, Project, Value Added Course, and Other Activities). Do not merge or overwrite items just because serial numbers repeat across sections.
 
-CRITICAL EXTRACTION RULES:
-1. Extract every distinct event, activity, examination, internal assessment, meeting, holiday, workshop, seminar, faculty development, or academic deadline.
-2. For each event, determine:
-   - "title": Clear and concise activity or event name.
-   - "date": Date as a formatted string (e.g. "15 September 2026").
-   - "start_date": ISO date "YYYY-MM-DD". If year is omitted in document, infer from context or use 2026.
-   - "end_date": ISO date "YYYY-MM-DD" if it is a multi-day event/range, otherwise same as start_date.
-   - "category": MUST be strictly one of:
-     ["Teaching & Learning", "Examination", "Internal Assessment", "Workshop", "Seminar", "Meeting", "Holiday", "Faculty Development", "Student Activity", "Academic Deadline", "Events"]
-   - "description": Detailed description, context, or notes provided in the document.
-   - "location": Location or venue if mentioned (e.g. "Seminar Hall", "Campus", "Online"), or "" if not specified.
-3. DO NOT invent or fabricate any dates or events that do not exist in the document text.
-4. Output ONLY a valid, raw JSON array of objects. Do not include markdown code block formatting or backticks.
+Extract every event, exam, deadline, review, and scheduled activity into valid JSON for user review before any calendar events are created.
+
+Rules:
+1. "title" must be the meaningful event or activity name (for example: "Commencement of Classes", "CAE-I Examination", "Project Title Finalization for VII Semester"). Never put a date, year, month, day, or punctuation fragment (such as ",2026" or ".2026") into "title". If no valid activity title is present, set "title" to "" and "needs_review" to true.
+2. Convert dates to "YYYY-MM-DD" in "start_date" and "end_date":
+   - Single date: both "start_date" and "end_date" equal that date.
+   - Date range (including cross-year ranges): "start_date" is the start day and "end_date" is the inclusive end day.
+   - Deadline ("On or before" / "Up to"): set both "start_date" and "end_date" to that deadline date and note the deadline rule in "notes".
+   - Ongoing or undated items (such as "During regular session"): set "start_date" and "end_date" to null and "needs_review" to true.
+3. Fix obvious typos/OCR errors (such as "6th Julv.2026" -> July 6, 2026, or "19th-20tb" -> "19th-20th") and preserve context like "Probable", semester labels, and date-change notes.
+4. Never use "YYYY-01-01" as a fallback date for unparsed or missing dates; set the date to null and "needs_review" to true instead.
+5. Mark "potential_duplicate" as true only when two items refer to the same event and date.
+6. "category" MUST be one of:
+   ["Teaching & Learning", "Examination", "Internal Assessment", "Workshop", "Seminar", "Meeting", "Holiday", "Faculty Development", "Student Activity", "Academic Deadline", "Events"]
+
+Return ONLY valid JSON in this format:
+{{
+  "document_title": "string",
+  "session_or_term": "string",
+  "events": [
+    {{
+      "id": "string",
+      "title": "string",
+      "category": "string",
+      "date_type": "single | range | deadline | ongoing",
+      "start_date": "YYYY-MM-DD or null",
+      "end_date": "YYYY-MM-DD or null",
+      "raw_date_text": "string",
+      "notes": "string",
+      "needs_review": false,
+      "potential_duplicate": false,
+      "confidence": 0.0
+    }}
+  ]
+}}
 
 DOCUMENT CONTENT:
-\"\"\"{text[:16000]}\"\"\"
+\"\"\"{text[:24000]}\"\"\"
 """
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={api_key}"
-    data = {
-        "contents": [
-            {
-                "parts": [{"text": prompt}]
+    raw_output = None
+    last_err = None
+    for model_name in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+        data = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "temperature": 0.1,
+                "responseMimeType": "application/json"
             }
-        ],
-        "generationConfig": {
-            "temperature": 0.1,
-            "responseMimeType": "application/json"
         }
-    }
-    
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(data).encode('utf-8'),
-        headers={'Content-Type': 'application/json'}
-    )
-    response = urllib.request.urlopen(req, timeout=30)
-    result = json.loads(response.read().decode('utf-8'))
-    raw_output = result['candidates'][0]['content']['parts'][0]['text']
-    
+        try:
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(data).encode('utf-8'),
+                headers={'Content-Type': 'application/json'}
+            )
+            response = urllib.request.urlopen(req, timeout=30)
+            result = json.loads(response.read().decode('utf-8'))
+            raw_output = result['candidates'][0]['content']['parts'][0]['text']
+            break
+        except Exception as e:
+            last_err = e
+    if not raw_output:
+        raise RuntimeError(f"All Gemini attempts failed: {last_err}")
+
     # Strip any potential markdown wrappers
     clean_json = raw_output.strip()
     if clean_json.startswith("```"):
         clean_json = re.sub(r"^```(?:json)?", "", clean_json)
         clean_json = re.sub(r"```$", "", clean_json).strip()
-        
-    events = json.loads(clean_json)
+
+    parsed_payload = json.loads(clean_json)
+    events = parsed_payload.get("events", []) if isinstance(parsed_payload, dict) else parsed_payload
     if isinstance(events, list):
         validated = []
         for idx, ev in enumerate(events):
-            if not isinstance(ev, dict) or not ev.get("title"):
+            if not isinstance(ev, dict):
                 continue
+            title = (ev.get("title") or "").strip()
+            if not _is_valid_activity_title(title):
+                title = ""
             cat = ev.get("category", "")
             if cat not in INSTITUTIONAL_CATEGORIES:
-                cat = categorize_activity(ev.get("title", ""), ev.get("description", ""))
-            
+                cat = categorize_activity(title, ev.get("notes", "") or ev.get("description", ""))
+            start_dt = ev.get("start_date") or None
+            end_dt = ev.get("end_date") or start_dt
+            needs_review = bool(ev.get("needs_review")) or not title or not start_dt
+            notes = (ev.get("notes") or ev.get("description") or "").strip()
+            raw_dt = (ev.get("raw_date_text") or ev.get("date") or "").strip()
+            is_tent = bool(re.search(r'\b(probable|tentative)\b', f"{title} {raw_dt} {notes}", re.IGNORECASE))
+
             validated.append({
-                "id": f"draft_{idx + 1}",
-                "title": ev.get("title", "").strip(),
-                "date": ev.get("date") or ev.get("start_date") or "",
-                "start_date": ev.get("start_date") or "",
-                "end_date": ev.get("end_date") or ev.get("start_date") or "",
+                "id": ev.get("id") or f"draft_{idx + 1}",
+                "title": title,
+                "date": start_dt or raw_dt,
+                "start_date": start_dt,
+                "end_date": end_dt,
                 "category": cat,
-                "description": ev.get("description", "").strip(),
-                "location": ev.get("location", "").strip()
+                "description": notes,
+                "location": (ev.get("location") or "").strip(),
+                "confidence": float(ev.get("confidence") or (0.65 if needs_review else 0.95)),
+                "review_status": "FLAGGED" if needs_review else "PENDING",
+                "uncertainty_reason": "Needs manual review" if needs_review else None,
+                "is_tentative": is_tent,
+                "original_date_text": raw_dt,
+                "is_duplicate": bool(ev.get("potential_duplicate", False)),
+                "extraction_method": "AI_INTERPRETED",
             })
         return validated
     return []
 
+
+def _is_valid_activity_title(title: str) -> bool:
+    """Reject empty strings or fragments that are only dates, years, months, or punctuation."""
+    t = (title or "").strip()
+    if len(t) < 3:
+        return False
+    # Must contain at least 3 letters
+    letters = re.findall(r'[A-Za-z]', t)
+    if len(letters) < 3:
+        return False
+    # Reject titles made only of date words, numbers, ordinals, and punctuation (e.g., ",2026", "20th August,")
+    stripped_dates = re.sub(
+        r'\b(?:\d{1,4}(?:st|nd|rd|th)?|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y|v)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|on|or|before|up|to)\b',
+        '',
+        t,
+        flags=re.IGNORECASE,
+    )
+    remaining_letters = re.findall(r'[A-Za-z]', stripped_dates)
+    return len(remaining_letters) >= 3
+
+
+def _build_event_record(
+    event_idx: int,
+    activity_title: str,
+    raw_date_str: str,
+    academic_year: int,
+    section_name: str = "",
+    desc: str = "",
+    source_page: int = 1,
+    source_line: str = "",
+    extraction_method: str = "DIGITAL_TEXT",
+) -> Optional[Dict[str, Any]]:
+    """Build a normalized calendar event draft from date text + activity title."""
+    from app.services.calendar_date_parser import interpret_date_text
+
+    clean_title = activity_title.strip()
+    if not _is_valid_activity_title(clean_title):
+        clean_title = ""
+
+    parsed_info = interpret_date_text(raw_date_str, academic_year)
+    start_dt = parsed_info.get("start_date")
+    end_dt = parsed_info.get("end_date")
+    date_type = parsed_info.get("date_type", "SINGLE_DAY")
+    is_tentative = bool(
+        parsed_info.get("is_tentative")
+        or re.search(r'\b(probable|tentative|proposed|expected|subject to)\b', clean_title, re.IGNORECASE)
+    )
+    needs_review = bool(parsed_info.get("needs_review")) or not clean_title or not start_dt or is_tentative
+
+    # Build contextual notes preserving section, deadline rule, and tentative cues
+    note_parts = []
+    if section_name and section_name.lower() != "general":
+        note_parts.append(f"Section: {section_name}")
+    if date_type == "DEADLINE":
+        note_parts.append(f"Deadline ({parsed_info.get('normalized_date_text') or raw_date_str})")
+    if is_tentative:
+        note_parts.append("Probable / tentative date; subject to confirmation")
+    if desc and desc not in note_parts:
+        note_parts.append(desc)
+    notes_text = " | ".join(note_parts) if note_parts else f"Official {categorize_activity(clean_title)} activity."
+
+    category = categorize_activity(clean_title, f"{section_name} {notes_text}")
+    if date_type == "DEADLINE" and category in ("Events", "Teaching & Learning") and "submission" in clean_title.lower():
+        category = "Academic Deadline"
+
+    ev_type = "EVENT"
+    if "exam" in category.lower() or "assessment" in category.lower():
+        ev_type = "EXAMINATION"
+    elif "holiday" in category.lower():
+        ev_type = "HOLIDAY"
+    elif date_type == "DEADLINE" or "deadline" in category.lower():
+        ev_type = "DEADLINE"
+
+    confidence = float(parsed_info.get("confidence", 0.95))
+    if not clean_title:
+        confidence = min(confidence, 0.40)
+
+    uncertainty_reason = parsed_info.get("uncertainty_reason")
+    if not clean_title:
+        uncertainty_reason = "Missing or invalid activity title; manual review required"
+    elif is_tentative and not uncertainty_reason:
+        uncertainty_reason = "Probable / tentative schedule in source"
+
+    return {
+        "id": f"draft_{event_idx}",
+        "title": clean_title,
+        "date": start_dt or (parsed_info.get("normalized_date_text") or raw_date_str),
+        "start_date": start_dt,
+        "end_date": end_dt,
+        "category": category,
+        "description": notes_text,
+        "location": "",
+        "event_type": ev_type,
+        "date_precision": parsed_info.get("date_precision", "EXACT"),
+        "confidence": confidence,
+        "review_status": "FLAGGED" if needs_review else "PENDING",
+        "uncertainty_reason": uncertainty_reason,
+        "is_tentative": is_tentative,
+        "needs_review": needs_review,
+        "source_page": source_page,
+        "original_date_text": parsed_info.get("normalized_date_text") or parsed_info.get("original_date_text") or raw_date_str,
+        "source_text": source_line or f"{raw_date_str} | {clean_title}",
+        "extraction_method": extraction_method,
+        "is_duplicate": False,
+    }
+
+
+def _classify_pipe_cells(parts: List[str], academic_year: int) -> Optional[tuple[str, str, str, str]]:
+    """
+    Given pipe-separated cells from any table (pdfplumber, spatial PDF, DOCX, XLSX),
+    skip header rows and return (section_name, date_part, act_title, extra_desc) or None.
+    """
+    from app.services.calendar_date_parser import interpret_date_text
+
+    cleaned = [p.strip() for p in parts if p is not None and p.strip()]
+    if len(cleaned) < 2:
+        return None
+
+    # Skip pure table header rows (e.g. "S.N. | Scheduled Date(s) | Activity")
+    joined_low = " ".join(cleaned).lower()
+    if any(hdr in joined_low for hdr in ("scheduled date", "sr. no.", "s. n.", "s.no")) and any(
+        col in joined_low for col in ("activity", "particular", "event", "teaching", "exam", "description", "course", "project", "remarks")
+    ):
+        return None
+
+    # Strip leading serial numbers like "1", "2.", "12"
+    if re.match(r'^\d{1,3}\.?$', cleaned[0]) and len(cleaned) >= 3:
+        cleaned = cleaned[1:]
+
+    # Identify the date cell (prefer a cell that actually parses as a date or ongoing cue)
+    date_idx = None
+    for idx, cell in enumerate(cleaned):
+        info = interpret_date_text(cell, academic_year)
+        if info.get("start_date") or info.get("date_type") == "ONGOING":
+            date_idx = idx
+            break
+    if date_idx is None:
+        return None
+
+    date_part = cleaned[date_idx]
+    other_cells = [c for i, c in enumerate(cleaned) if i != date_idx and not re.match(r'^\d{1,3}\.?$', c)]
+    if not other_cells:
+        return None
+
+    # If spatial extractor emitted [Section, Date, Activity] (3 cells, date_idx == 1), keep parts[0] as section
+    section_name = ""
+    if len(cleaned) >= 3 and date_idx == 1 and len(cleaned[0].split()) <= 5 and not re.search(r'\d{4}', cleaned[0]):
+        section_name = cleaned[0]
+        act_cells = cleaned[2:]
+    else:
+        act_cells = other_cells
+
+    act_title = act_cells[0] if act_cells else ""
+    extra_desc = " | ".join(act_cells[1:]) if len(act_cells) > 1 else ""
+    return section_name, date_part, act_title, extra_desc
+
+
 def _extract_rule_based(text: str) -> List[Dict[str, Any]]:
     """Rule-based pattern extractor for dates and activities in academic calendars."""
-    events = []
+    events: List[Dict[str, Any]] = []
     academic_year = _detect_academic_year(text)
-    
-    # Split text by lines
+
+    # First handle structured [Table Rows Page N] blocks emitted by document_parser
+    table_blocks = list(re.finditer(r'\[Table Rows Page (\d+)\](.*?)\[/Table Rows Page \1\]', text, re.DOTALL))
+    event_idx = 1
+    seen_exact: set[tuple[str, Optional[str], Optional[str]]] = set()
+
+    if table_blocks:
+        for blk in table_blocks:
+            page_num = int(blk.group(1))
+            for raw_line in blk.group(2).splitlines():
+                line = raw_line.strip()
+                if not line or "|" not in line:
+                    continue
+                classified = _classify_pipe_cells(line.split("|"), academic_year)
+                if not classified:
+                    continue
+                section_name, date_part, act_title, extra_desc = classified
+
+                ev = _build_event_record(
+                    event_idx=event_idx,
+                    activity_title=act_title,
+                    raw_date_str=date_part,
+                    academic_year=academic_year,
+                    section_name=section_name,
+                    desc=extra_desc,
+                    source_page=page_num,
+                    source_line=line,
+                    extraction_method="DIGITAL_TABLES",
+                )
+                if ev:
+                    dup_key = (re.sub(r'\s+', ' ', ev["title"].lower()), ev["start_date"], ev["end_date"])
+                    if ev["title"] and ev["start_date"] and dup_key in seen_exact:
+                        ev["is_duplicate"] = True
+                    seen_exact.add(dup_key)
+                    events.append(ev)
+                    event_idx += 1
+        if events:
+            return events
+
+    # Fallback line-by-line parser for plain text, DOCX, XLSX, or non-table documents
     lines = [line.strip() for line in text.split("\n") if line.strip()]
-    
-    # Common date regex patterns
-    # Pattern 1: Table row with pipe "15/09/2026 | Faculty Development Programme | Remarks"
-    # Pattern 2: "15 September — Faculty Development Programme" or "15 Sep: Event"
-    # Pattern 3: "10-14 October 2026: Mid-term Assessment"
-    # Pattern 4: "2026-09-15 - Event"
-    
+    current_page = 1
+
     date_range_pattern = re.compile(
-        r'(?:^|[|\s])(\d{1,2})\s*(?:[-–to]+)\s*(\d{1,2})\s+([A-Za-z]+)(?:\s+(\d{4}))?',
-        re.IGNORECASE
+        r'(?:^|[|\s])(\d{1,2})(?:st|nd|rd|th)?\s*(?:[-–to]+)\s*(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]+)(?:\s*[,.]?\s*(\d{4}))?',
+        re.IGNORECASE,
     )
     single_date_name_pattern = re.compile(
-        r'(?:^|[|\s])(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]+)(?:\s+(\d{4}))?',
-        re.IGNORECASE
+        r'(?:^|[|\s])(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]+)(?:\s*[,.]?\s*(\d{4}))?',
+        re.IGNORECASE,
     )
     iso_or_numeric_pattern = re.compile(
         r'(?:^|[|\s])(\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4})',
-        re.IGNORECASE
+        re.IGNORECASE,
     )
-    
-    event_idx = 1
-    seen_keys = set()
-    
+
     for line in lines:
+        page_m = re.match(r'^---\s*Page\s+(\d+)\s*---$', line)
+        if page_m:
+            current_page = int(page_m.group(1))
+            continue
         if len(line) < 5 or line.startswith("---") or line.startswith("==="):
             continue
-            
-        start_date_str = ""
-        end_date_str = ""
-        display_date = ""
+
+        section_name = ""
+        date_part = ""
         activity_title = ""
         desc = ""
-        
-        # Check table pipe separation first
+
+        # Check table pipe separation first (column-order agnostic; handles S.N., DOCX, XLSX, etc.)
         if "|" in line:
-            parts = [p.strip() for p in line.split("|") if p.strip()]
-            if len(parts) >= 2:
-                # One of parts could be date
-                date_part = ""
-                text_parts = []
-                for p in parts:
-                    if not date_part and (re.search(r'\d{1,2}', p) and any(m in p.lower() for m in MONTH_MAP.keys())):
-                        date_part = p
-                    elif not date_part and re.search(r'\d{1,2}[-/]\d{1,2}', p):
-                        date_part = p
-                    else:
-                        text_parts.append(p)
-                        
-                if date_part and text_parts:
-                    activity_title = text_parts[0]
-                    desc = " | ".join(text_parts[1:]) if len(text_parts) > 1 else ""
-                    # Parse date_part
-                    s_dt, e_dt, disp = _parse_date_string(date_part, academic_year)
-                    if s_dt:
-                        start_date_str = s_dt
-                        end_date_str = e_dt or s_dt
-                        display_date = disp or date_part
-        
-        # If not matched via table pipe, test delimiters like " - ", " : ", " — ", " – "
+            classified = _classify_pipe_cells(line.split("|"), academic_year)
+            if classified:
+                section_name, date_part, activity_title, desc = classified
+            else:
+                continue
+
+        # Delimiter split
         if not activity_title:
-            delims = [" — ", " – ", " - ", " : ", ": ", "\t"]
-            for d in delims:
+            for d in (" — ", " – ", " - ", " : ", ": ", "\t"):
                 if d in line:
                     left, right = line.split(d, 1)
                     left, right = left.strip(), right.strip()
-                    # Check if left is date
-                    s_dt, e_dt, disp = _parse_date_string(left, academic_year)
+                    s_dt, _, _ = _parse_date_string(left, academic_year)
                     if s_dt and right:
-                        start_date_str = s_dt
-                        end_date_str = e_dt or s_dt
-                        display_date = disp or left
-                        activity_title = right
+                        date_part, activity_title = left, right
                         break
-                    # Check if right is date and left is activity
-                    s_dt, e_dt, disp = _parse_date_string(right, academic_year)
-                    if s_dt and left:
-                        start_date_str = s_dt
-                        end_date_str = e_dt or s_dt
-                        display_date = disp or right
-                        activity_title = left
+                    s_dt2, _, _ = _parse_date_string(right, academic_year)
+                    if s_dt2 and left:
+                        date_part, activity_title = right, left
                         break
-                        
-        # If still not matched, check if line starts with a date
+
+        # Regex start-of-line date match
         if not activity_title:
             m_range = date_range_pattern.search(line)
             if m_range:
-                d1, d2, month_str, yr = m_range.groups()
-                month_num = MONTH_MAP.get(month_str.lower()[:3])
-                if month_num:
-                    year = int(yr) if yr else academic_year
-                    start_date_str = f"{year:04d}-{month_num:02d}-{int(d1):02d}"
-                    end_date_str = f"{year:04d}-{month_num:02d}-{int(d2):02d}"
-                    display_date = f"{d1}-{d2} {month_str.title()} {year}"
-                    activity_title = line[m_range.end():].strip(" -:—–|")
+                date_part = m_range.group(0).strip(" |")
+                activity_title = line[m_range.end():].strip(" -:—–|,.")
             else:
                 m_single = single_date_name_pattern.search(line)
                 if m_single:
-                    d, month_str, yr = m_single.groups()
-                    month_num = MONTH_MAP.get(month_str.lower()[:3])
-                    if month_num:
-                        year = int(yr) if yr else academic_year
-                        start_date_str = f"{year:04d}-{month_num:02d}-{int(d):02d}"
-                        end_date_str = start_date_str
-                        display_date = f"{d} {month_str.title()} {year}"
-                        activity_title = line[m_single.end():].strip(" -:—–|")
+                    date_part = m_single.group(0).strip(" |")
+                    activity_title = line[m_single.end():].strip(" -:—–|,.")
                 else:
                     m_num = iso_or_numeric_pattern.search(line)
                     if m_num:
-                        raw_date = m_num.group(1)
-                        s_dt, e_dt, disp = _parse_numeric_date(raw_date, academic_year)
-                        if s_dt:
-                            start_date_str = s_dt
-                            end_date_str = e_dt or s_dt
-                            display_date = disp
-                            activity_title = line[m_num.end():].strip(" -:—–|")
+                        date_part = m_num.group(1)
+                        activity_title = line[m_num.end():].strip(" -:—–|,.")
 
-        # Clean title
         if activity_title:
-            activity_title = re.sub(r'^(date|event|activity|sr\.?\s*no\.?)\s*[:|–-]\s*', '', activity_title, flags=re.IGNORECASE).strip()
-            # If title has additional notes separated by parenthetical or dash
-            if "(" in activity_title and ")" in activity_title and not desc:
-                sub_match = re.search(r'\((.*?)\)', activity_title)
-                if sub_match:
-                    desc = sub_match.group(1)
-                    
-            if len(activity_title) >= 3 and start_date_str:
-                dedup_key = f"{start_date_str}_{activity_title.lower()}"
-                if dedup_key not in seen_keys:
-                    seen_keys.add(dedup_key)
-                    category = categorize_activity(activity_title, desc)
-                    from app.services.calendar_date_parser import interpret_date_text
-                    parsed_info = interpret_date_text(display_date or date_part if 'date_part' in locals() and date_part else line, academic_year)
-                    
-                    # Determine event_type
-                    ev_type = "EVENT"
-                    if "exam" in category.lower() or "assessment" in category.lower():
-                        ev_type = "EXAMINATION"
-                    elif "holiday" in category.lower():
-                        ev_type = "HOLIDAY"
-                    elif parsed_info.get("date_type") == "DEADLINE" or "deadline" in category.lower():
-                        ev_type = "DEADLINE"
+            activity_title = re.sub(
+                r'^(date|event|activity|sr\.?\s*no\.?)\s*[:|–-]\s*',
+                '',
+                activity_title,
+                flags=re.IGNORECASE,
+            ).strip()
 
-                    events.append({
-                        "id": f"draft_{event_idx}",
-                        "title": activity_title,
-                        "date": display_date or parsed_info.get("original_date_text") or start_date_str,
-                        "start_date": parsed_info.get("start_date") or start_date_str,
-                        "end_date": parsed_info.get("end_date") or end_date_str or start_date_str,
-                        "category": category,
-                        "description": desc or f"Official {category} activity.",
-                        "location": "",
-                        "event_type": ev_type,
-                        "date_precision": parsed_info.get("date_precision", "EXACT"),
-                        "confidence": parsed_info.get("confidence", 0.95),
-                        "review_status": "PENDING",
-                        "uncertainty_reason": parsed_info.get("uncertainty_reason"),
-                        "is_tentative": parsed_info.get("is_tentative", False),
-                        "original_date_text": parsed_info.get("original_date_text") or display_date or start_date_str,
-                        "source_text": line,
-                        "extraction_method": "DIGITAL_TEXT"
-                    })
-                    event_idx += 1
+        if date_part and _is_valid_activity_title(activity_title):
+            ev = _build_event_record(
+                event_idx=event_idx,
+                activity_title=activity_title,
+                raw_date_str=date_part,
+                academic_year=academic_year,
+                section_name=section_name,
+                desc=desc,
+                source_page=current_page,
+                source_line=line,
+                extraction_method="DIGITAL_TEXT",
+            )
+            if ev:
+                dup_key = (re.sub(r'\s+', ' ', ev["title"].lower()), ev["start_date"], ev["end_date"])
+                if ev["start_date"] and dup_key in seen_exact:
+                    ev["is_duplicate"] = True
+                seen_exact.add(dup_key)
+                events.append(ev)
+                event_idx += 1
 
     return events
 

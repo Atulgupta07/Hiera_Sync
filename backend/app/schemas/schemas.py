@@ -227,9 +227,9 @@ class EventUpdate(BaseModel):
 # Institutional Academic Calendar Schemas
 class InstitutionalEventItem(BaseModel):
     id: Optional[str] = None
-    title: str
-    date: str
-    start_date: str
+    title: str = ""
+    date: Optional[str] = None
+    start_date: Optional[str] = None
     end_date: Optional[str] = None
     category: str = "Teaching & Learning"
     description: Optional[str] = ""
@@ -440,10 +440,22 @@ class TaskAttachmentResponse(TaskAttachmentCreate):
 
 class GoalMilestoneBase(BaseModel):
     title: str
-    description: str
+    description: str = ""
+    start_date: Optional[str] = None
     due_date: str
-    order: int
-    status: str = "PENDING"
+    order: int = 1
+    status: str = "NOT_STARTED"  # NOT_STARTED, IN_PROGRESS, BLOCKED, COMPLETED, OVERDUE, PENDING
+    priority: Optional[str] = "Medium"
+    weight: float = 1.0
+    assigned_faculty_id: Optional[str] = None
+    assigned_faculty_name: Optional[str] = None
+    linked_task_ids: List[str] = Field(default_factory=list)
+    linked_event_ids: List[str] = Field(default_factory=list)
+    task_completion_contributes: bool = False
+    completion_evidence: Optional[str] = None
+    verification_status: Optional[str] = "NOT_SUBMITTED"  # NOT_SUBMITTED, PENDING_VERIFICATION, APPROVED, REJECTED, REVISION_REQUESTED
+    verification_comments: Optional[str] = None
+    progress: float = 0.0
 
 class GoalMilestoneCreate(GoalMilestoneBase):
     pass
@@ -451,9 +463,15 @@ class GoalMilestoneCreate(GoalMilestoneBase):
 class GoalMilestoneUpdate(BaseModel):
     title: Optional[str] = None
     description: Optional[str] = None
+    start_date: Optional[str] = None
     due_date: Optional[str] = None
     order: Optional[int] = None
     status: Optional[str] = None
+    priority: Optional[str] = None
+    weight: Optional[float] = None
+    assigned_faculty_id: Optional[str] = None
+    task_completion_contributes: Optional[bool] = None
+    completion_evidence: Optional[str] = None
     completed_at: Optional[str] = None
 
 class GoalMilestoneResponse(GoalMilestoneBase):
@@ -467,38 +485,230 @@ class DepartmentGoalBase(BaseModel):
     title: str
     description: str
     category: str = "General"
+    academic_year: Optional[str] = "2026-2027"
+    semester: Optional[str] = "Odd"  # Odd, Even, Annual
     priority: Optional[str] = "Medium"
     start_date: str
     target_date: str
-    status: str = "NOT_STARTED" # NOT_STARTED, IN_PROGRESS, AT_RISK, COMPLETED, OVERDUE
+    status: str = "NOT_STARTED"  # NOT_STARTED, IN_PROGRESS, AT_RISK, COMPLETED, OVERDUE, ON_HOLD, ARCHIVED, PENDING_COMPLETION
     department_id: Optional[str] = None
+    lead_faculty_id: Optional[str] = None
+    supporting_faculty_ids: List[str] = Field(default_factory=list)
+    target_metric: Optional[str] = None
+    target_value: Optional[float] = None
+    target_unit: Optional[str] = None
+    measurement_method: Optional[str] = None
+    expected_outcome: Optional[str] = None
+    achieved_value: Optional[float] = 0.0
     progress: str = "0%"
 
 class DepartmentGoalCreate(DepartmentGoalBase):
-    pass
+    template_id: Optional[str] = None
+    initial_milestones: Optional[List[GoalMilestoneCreate]] = Field(default_factory=list)
 
 class DepartmentGoalUpdate(BaseModel):
     title: Optional[str] = None
     description: Optional[str] = None
     category: Optional[str] = None
+    academic_year: Optional[str] = None
+    semester: Optional[str] = None
     priority: Optional[str] = None
     start_date: Optional[str] = None
     target_date: Optional[str] = None
     status: Optional[str] = None
     department_id: Optional[str] = None
+    lead_faculty_id: Optional[str] = None
+    supporting_faculty_ids: Optional[List[str]] = None
+    target_metric: Optional[str] = None
+    target_value: Optional[float] = None
+    target_unit: Optional[str] = None
+    measurement_method: Optional[str] = None
+    expected_outcome: Optional[str] = None
+    achieved_value: Optional[float] = None
+
+class GoalCheckinCreate(BaseModel):
+    message: str
+    milestone_id: Optional[str] = None
+
+class GoalCheckinResponse(BaseModel):
+    id: str
+    goal_id: str
+    milestone_id: Optional[str] = None
+    user_id: str
+    user_name: str
+    user_role: str
+    message: str
+    created_at: str
+
+class GoalEvidenceCreate(BaseModel):
+    milestone_id: Optional[str] = None
+    evidence_type: str = "REPORT"  # REPORT, CERTIFICATE, PHOTO, DOCUMENT
+    title: str
+    description: Optional[str] = ""
+    file_id: Optional[str] = None
+    file_url: Optional[str] = None
+    filename: Optional[str] = None
+    submit_for_verification: bool = True
+
+class GoalEvidenceReviewRequest(BaseModel):
+    decision: str  # APPROVE, REJECT, REQUEST_DOCUMENTS
+    comments: Optional[str] = None
+
+class GoalEvidenceResponse(BaseModel):
+    id: str
+    goal_id: str
+    milestone_id: Optional[str] = None
+    submitted_by: str
+    submitted_by_name: str
+    evidence_type: str
+    title: str
+    description: Optional[str] = ""
+    file_id: Optional[str] = None
+    file_url: Optional[str] = None
+    filename: Optional[str] = None
+    status: str  # PENDING, APPROVED, REJECTED, DOCUMENTS_REQUESTED
+    reviewed_by: Optional[str] = None
+    reviewed_by_name: Optional[str] = None
+    review_comments: Optional[str] = None
+    created_at: str
+    reviewed_at: Optional[str] = None
+
+class GoalActivityResponse(BaseModel):
+    id: str
+    goal_id: str
+    user_id: str
+    user_name: Optional[str] = None
+    user_role: str
+    action_type: str
+    description: str
+    timestamp: str
+    related_entity_id: Optional[str] = None
+
+class GoalProposalCreate(BaseModel):
+    title: str
+    description: str
+    category: str = "Academic Performance"
+    academic_year: str = "2026-2027"
+    semester: str = "Odd"
+    proposed_start_date: str
+    proposed_target_date: str
+    target_metric: Optional[str] = None
+    target_value: Optional[float] = None
+    target_unit: Optional[str] = None
+    expected_outcome: Optional[str] = None
+    suggested_lead_faculty_id: Optional[str] = None
+    suggested_supporting_faculty_ids: List[str] = Field(default_factory=list)
+    supporting_document_url: Optional[str] = None
+    supporting_document_name: Optional[str] = None
+    department_id: Optional[str] = None
+
+class GoalProposalUpdate(BaseModel):
+    title: Optional[str] = None
+    description: Optional[str] = None
+    category: Optional[str] = None
+    academic_year: Optional[str] = None
+    semester: Optional[str] = None
+    proposed_start_date: Optional[str] = None
+    proposed_target_date: Optional[str] = None
+    target_metric: Optional[str] = None
+    target_value: Optional[float] = None
+    target_unit: Optional[str] = None
+    expected_outcome: Optional[str] = None
+    suggested_lead_faculty_id: Optional[str] = None
+    suggested_supporting_faculty_ids: Optional[List[str]] = None
+    supporting_document_url: Optional[str] = None
+    supporting_document_name: Optional[str] = None
+
+class GoalProposalReviewRequest(BaseModel):
+    decision: str  # APPROVE, REJECT, REQUEST_REVISION, UNDER_REVIEW
+    comments: Optional[str] = None
+    lead_faculty_id: Optional[str] = None
+    supporting_faculty_ids: Optional[List[str]] = None
+    priority: Optional[str] = "Medium"
+
+class GoalProposalResponse(GoalProposalCreate):
+    id: str
+    proposer_id: str
+    proposer_name: str
+    proposer_role: str
+    status: str  # PENDING_REVIEW, UNDER_REVIEW, REVISION_REQUESTED, APPROVED, REJECTED
+    reviewer_id: Optional[str] = None
+    reviewer_name: Optional[str] = None
+    reviewer_comments: Optional[str] = None
+    review_history: List[dict] = Field(default_factory=list)
+    converted_goal_id: Optional[str] = None
+    created_at: str
+    updated_at: str
+    reviewed_at: Optional[str] = None
+
+class GoalHoldRequest(BaseModel):
+    on_hold: bool = True
+    reason: Optional[str] = None
+
+class GoalCompletionRequest(BaseModel):
+    notes: Optional[str] = None
+
+class GoalCompletionReviewRequest(BaseModel):
+    decision: str  # APPROVE, REJECT
+    comments: Optional[str] = None
+
+class GoalLinkEntityRequest(BaseModel):
+    entity_id: str
+
+class GoalMilestoneTaskCreate(BaseModel):
+    title: str
+    description: Optional[str] = ""
+    assigned_id: Optional[str] = None
+    deadline: str
+    priority: str = "Medium"
+    category: Optional[str] = "Goal Task"
+
+class GoalMilestoneEventCreate(BaseModel):
+    title: str
+    description: Optional[str] = ""
+    start_date: str
+    end_date: Optional[str] = None
+    start_time: Optional[str] = "09:00 AM"
+    end_time: Optional[str] = "11:00 AM"
+    location: Optional[str] = "Campus / Seminar Hall"
+    category: Optional[str] = "Workshop"
+    priority: Optional[str] = "Medium"
+    participant_ids: List[str] = Field(default_factory=list)
 
 class DepartmentGoalResponse(DepartmentGoalBase):
     id: str
     owner_id: str
     owner_name: Optional[str] = None
+    created_by: Optional[str] = None
+    created_by_role: Optional[str] = None
+    lead_faculty_name: Optional[str] = None
+    supporting_faculty_names: List[str] = Field(default_factory=list)
+    health_status: str = "NOT_STARTED"  # ON_TRACK, AT_RISK, BEHIND_SCHEDULE, COMPLETED, NOT_STARTED, ON_HOLD
+    health_warnings: List[str] = Field(default_factory=list)
+    hold_reason: Optional[str] = None
+    milestone_ids: List[str] = Field(default_factory=list)
+    source_proposal_id: Optional[str] = None
+    approved_by: Optional[str] = None
+    approved_by_name: Optional[str] = None
+    approved_at: Optional[str] = None
+    completed_at: Optional[str] = None
+    completion_requested: bool = False
+    completion_requested_by: Optional[str] = None
+    completion_requested_at: Optional[str] = None
+    is_archived: bool = False
     created_at: str
     updated_at: str
     progress: Optional[float] = 0.0
     progress_pct: Optional[str] = "0%"
     linked_tasks_count: Optional[int] = 0
     completed_tasks_count: Optional[int] = 0
+    linked_events_count: Optional[int] = 0
     milestones: List[GoalMilestoneResponse] = Field(default_factory=list)
     linked_tasks: Optional[List[dict]] = Field(default_factory=list)
+    linked_events: Optional[List[dict]] = Field(default_factory=list)
+    checkins: List[GoalCheckinResponse] = Field(default_factory=list)
+    evidence: List[GoalEvidenceResponse] = Field(default_factory=list)
+    activity_history: List[GoalActivityResponse] = Field(default_factory=list)
 
 class Subtask(BaseModel):
     id: str
@@ -535,6 +745,7 @@ class TaskCreate(BaseModel):
     assignee_ids: Optional[List[str]] = Field(default_factory=list)
     subtasks: List[Subtask] = Field(default_factory=list)
     goal_id: Optional[str] = None
+    milestone_id: Optional[str] = None
     department_id: Optional[str] = None
     depends_on: Optional[List[str]] = Field(default_factory=list)
     dependency_status: Optional[str] = "READY"
@@ -665,14 +876,35 @@ class AIChatRequest(BaseModel):
 class AIChatResponse(BaseModel):
     user: str
     ai: str
+    engine: Optional[str] = None
+    latency_ms: Optional[int] = None
+    suggested_followups: Optional[List[str]] = None
 
 class AIChatHistoryItem(BaseModel):
     id: Optional[str] = None
     user_id: Optional[str] = None
     message: Optional[str] = ""
     response: Optional[str] = ""
+    engine: Optional[str] = None
+    latency_ms: Optional[int] = None
     created_at: Optional[str] = None
     timestamp_readable: Optional[str] = None
+
+class AIContextSummaryResponse(BaseModel):
+    department_name: str
+    user_role: str
+    gemini_configured: bool
+    active_engine: str
+    my_open_tasks: int = 0
+    overdue_tasks: int = 0
+    high_risk_tasks: int = 0
+    active_goals: int = 0
+    at_risk_goals: int = 0
+    overdue_milestones: int = 0
+    pending_approvals: int = 0
+    pending_proposals: int = 0
+    upcoming_events: int = 0
+    unread_notifications: int = 0
 
 class AcademicCalendarUploadResponse(BaseModel):
     message: str

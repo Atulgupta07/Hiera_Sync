@@ -101,18 +101,24 @@ async def upload_institutional_calendar(
     tent_count = 0
 
     for idx, ev in enumerate(extracted_events):
+        title_val = (ev.get("title") or "").strip()
+        start_val = ev.get("start_date") or None
+        end_val = ev.get("end_date") or start_val
         cand_dict = {
-            "title": ev.get("title", "Untitled Activity"),
-            "start_date": ev.get("start_date") or "",
-            "end_date": ev.get("end_date") or ev.get("start_date") or "",
+            "title": title_val,
+            "start_date": start_val or "",
+            "end_date": end_val or "",
             "category": ev.get("category") or "Teaching & Learning"
         }
         dup_info = check_duplicate_event(cand_dict, existing_events_list)
-        if dup_info["is_duplicate"]:
+        is_dup = bool(ev.get("is_duplicate") or dup_info["is_duplicate"])
+        dup_reason = dup_info["duplicate_reason"] or ("Duplicate event and date in uploaded document" if ev.get("is_duplicate") else None)
+        if is_dup:
             dup_count += 1
 
         conf = float(ev.get("confidence", 0.95))
-        if conf >= 0.90:
+        needs_rev = bool(ev.get("needs_review")) or not title_val or not start_val or bool(ev.get("is_tentative"))
+        if conf >= 0.90 and not needs_rev:
             high_conf += 1
         elif conf >= 0.70:
             med_conf += 1
@@ -124,25 +130,25 @@ async def upload_institutional_calendar(
 
         item_obj = InstitutionalEventItem(
             id=ev.get("id") or f"item_{idx + 1}",
-            title=ev.get("title", "Untitled Activity"),
-            date=ev.get("date") or ev.get("start_date") or "",
-            start_date=ev.get("start_date") or "",
-            end_date=ev.get("end_date") or ev.get("start_date") or "",
+            title=title_val,
+            date=ev.get("date") or start_val or ev.get("original_date_text") or "",
+            start_date=start_val,
+            end_date=end_val,
             category=ev.get("category") or "Teaching & Learning",
             description=ev.get("description", ""),
             location=ev.get("location", ""),
             event_type=ev.get("event_type", "EVENT"),
             date_precision=ev.get("date_precision", "EXACT"),
             confidence=conf,
-            review_status="FLAGGED" if (dup_info["is_duplicate"] or conf < 0.75 or ev.get("is_tentative")) else "PENDING",
-            uncertainty_reason=dup_info["duplicate_reason"] or ev.get("uncertainty_reason"),
+            review_status="FLAGGED" if (is_dup or needs_rev or conf < 0.75) else "PENDING",
+            uncertainty_reason=dup_reason or ev.get("uncertainty_reason"),
             is_tentative=ev.get("is_tentative", False),
             source_page=ev.get("source_page", 1),
             source_text=ev.get("source_text", ""),
             original_date_text=ev.get("original_date_text") or ev.get("date") or "",
-            is_duplicate=dup_info["is_duplicate"],
+            is_duplicate=is_dup,
             duplicate_of_id=dup_info["duplicate_of_id"],
-            duplicate_reason=dup_info["duplicate_reason"],
+            duplicate_reason=dup_reason,
             extraction_method=ev.get("extraction_method", "DIGITAL_TEXT")
         )
         items.append(item_obj)

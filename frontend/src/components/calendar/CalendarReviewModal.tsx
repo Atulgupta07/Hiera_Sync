@@ -79,7 +79,7 @@ export const CalendarReviewModal: React.FC<Props> = ({ draftData, onClose, onPub
           </span>
           <span className="px-3 py-1 rounded-lg bg-amber-100 text-amber-800 font-semibold flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-full bg-amber-500"></span>
-            Needs Review: {draftData.medium_confidence_count ?? reviewedEvents.filter(e => (e.confidence ?? 0.95) < 0.9 && (e.confidence ?? 0.95) >= 0.7).length}
+            Needs Review: {reviewedEvents.filter(e => e.review_status === "FLAGGED" || (e.confidence ?? 0.95) < 0.9 || !e.start_date || !e.title).length}
           </span>
           {(draftData.duplicate_count ?? reviewedEvents.filter(e => e.is_duplicate).length) > 0 && (
             <span className="px-3 py-1 rounded-lg bg-purple-100 text-purple-800 font-semibold flex items-center gap-1.5">
@@ -202,7 +202,7 @@ export const CalendarReviewModal: React.FC<Props> = ({ draftData, onClose, onPub
                         />
                       </td>
                       <td className="p-3">
-                        <span className="text-xs text-gray-600 font-mono bg-gray-100 px-2 py-1 rounded block truncate max-w-[170px]" title={ev.original_date_text || ev.date}>
+                        <span className="text-xs text-gray-600 font-mono bg-gray-100 px-2 py-1 rounded block truncate max-w-[170px]" title={ev.original_date_text || ev.date || ""}>
                           {ev.original_date_text || ev.date || "-"}
                         </span>
                       </td>
