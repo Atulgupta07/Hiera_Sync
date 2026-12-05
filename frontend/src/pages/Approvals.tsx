@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { approvalsApi, aiApi } from "../api";
 import { ApprovalResponse } from "../types";
 import { useAuth } from "../contexts/AuthContext";
@@ -19,7 +19,9 @@ import {
 export default function Approvals() {
   const { user } = useAuth();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [approvals, setApprovals] = useState<ApprovalResponse[]>([]);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<"ALL" | "PENDING" | "APPROVED" | "REJECTED">("ALL");
   const [processingId, setProcessingId] = useState<string | null>(null);
@@ -43,6 +45,40 @@ export default function Approvals() {
     fetchApprovals();
     fetchAIInsight();
   }, []);
+
+  useEffect(() => {
+    if (loading) return;
+    const approvalId = searchParams.get("approvalId");
+    const taskId = searchParams.get("taskId");
+    const eventId = searchParams.get("eventId");
+    const q = searchParams.get("q");
+    if (!approvalId && !taskId && !eventId && !q) return;
+
+    const match = approvals.find((item) => {
+      if (approvalId && item.id === approvalId) return true;
+      if (taskId && item.task_id === taskId) return true;
+      if (eventId && item.event_id === eventId) return true;
+      if (q) {
+        const ql = q.toLowerCase();
+        return (
+          (item.title || "").toLowerCase().includes(ql) ||
+          (item.comments || "").toLowerCase().includes(ql) ||
+          (item.requested || "").toLowerCase().includes(ql)
+        );
+      }
+      return false;
+    });
+
+    if (match) {
+      setFilter("ALL");
+      setHighlightedId(match.id);
+      setTimeout(() => {
+        const el = document.getElementById(`approval-card-${match.id}`);
+        el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 100);
+    }
+    setSearchParams({}, { replace: true });
+  }, [loading, approvals, searchParams, setSearchParams]);
 
   const fetchApprovals = async () => {
     try {
@@ -226,7 +262,12 @@ export default function Approvals() {
             return (
               <div
                 key={item.id}
-                className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 hover:shadow-md transition-shadow flex flex-col justify-between"
+                id={`approval-card-${item.id}`}
+                className={`bg-white rounded-2xl border shadow-sm p-6 hover:shadow-md transition-all flex flex-col justify-between ${
+                  highlightedId === item.id
+                    ? "border-indigo-500 ring-2 ring-indigo-500/40 shadow-md"
+                    : "border-slate-200"
+                }`}
               >
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-3">

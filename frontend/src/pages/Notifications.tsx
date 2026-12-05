@@ -1,8 +1,13 @@
 import { useState, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import { useNotifications } from "../contexts/NotificationContext";
+import { useAuth } from "../contexts/AuthContext";
 import { aiApi } from "../api";
 import { NotificationResponse } from "../types";
+import {
+  getNotificationCategory,
+  getNotificationTargetUrl,
+} from "../utils/notificationNavigation";
 
 import {
   Bell,
@@ -80,6 +85,7 @@ function formatNotificationTime(createdAt?: string, fallbackTime?: string): stri
 
 export default function Notifications() {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const {
     notifications,
     unreadCount,
@@ -148,23 +154,16 @@ export default function Notifications() {
     }
   };
 
-  // Resolve target route from notification type or explicit route
+  // Resolve target route from notification type, entity metadata, and user role
   const getNotificationRoute = (notif: NotificationResponse): string => {
-    if (notif.target_route) return notif.target_route;
-    const typeLower = (notif.type || "").toLowerCase();
-    if (typeLower.includes("task")) return "/tasks";
-    if (typeLower.includes("approval")) return "/approvals";
-    if (typeLower.includes("employee") || typeLower.includes("faculty") || typeLower.includes("join")) return "/employees";
-    if (typeLower.includes("calendar") || typeLower.includes("event") || typeLower.includes("reminder")) return "/calendar";
-    if (typeLower.includes("ai")) return "/ai";
-    return "/dashboard";
+    return getNotificationTargetUrl(notif, user?.role);
   };
 
   const handleNotificationClick = (notif: NotificationResponse) => {
     if (!notif.is_read) {
       markAsRead(notif.id);
     }
-    setSelectedNotif(notif);
+    setSelectedNotif(notif.is_read ? notif : { ...notif, is_read: true, status: "Read" });
   };
 
   const handleDirectNavigate = (e: React.MouseEvent, notif: NotificationResponse) => {
@@ -177,33 +176,39 @@ export default function Notifications() {
   };
 
   // Helper for notification type icons
-  const renderNotificationIcon = (type?: string, icon?: string) => {
-    const t = (type || "").toLowerCase();
-    if (t.includes("task")) return <ClipboardList size={20} />;
-    if (t.includes("approval")) return <CheckCircle2 size={20} />;
-    if (t.includes("employee") || t.includes("faculty")) return <UserCheck size={20} />;
-    if (t.includes("calendar") || t.includes("reminder")) return <Calendar size={20} />;
-    if (t.includes("ai")) return <BrainCircuit size={20} />;
+  const renderNotificationIcon = (notif: NotificationResponse) => {
+    const cat = getNotificationCategory(notif);
+    if (cat === "task" || cat === "task_request") return <ClipboardList size={20} />;
+    if (cat === "approval") return <CheckCircle2 size={20} />;
+    if (cat === "employees") return <UserCheck size={20} />;
+    if (cat === "calendar") return <Calendar size={20} />;
+    if (cat === "ai") return <BrainCircuit size={20} />;
+    if (cat === "goal") return <Sparkles size={20} />;
     return <Bell size={20} />;
   };
 
-  const getTypeClass = (type?: string): string => {
-    const t = (type || "").toLowerCase();
-    if (t.includes("task")) return "type-task";
-    if (t.includes("approval")) return "type-approval";
-    if (t.includes("employee") || t.includes("faculty")) return "type-employees";
-    if (t.includes("calendar") || t.includes("reminder")) return "type-calendar";
-    if (t.includes("ai")) return "type-ai";
+  const getTypeClass = (notif: NotificationResponse): string => {
+    const cat = getNotificationCategory(notif);
+    if (cat === "task" || cat === "task_request") return "type-task";
+    if (cat === "approval") return "type-approval";
+    if (cat === "employees") return "type-employees";
+    if (cat === "calendar") return "type-calendar";
+    if (cat === "ai" || cat === "goal") return "type-ai";
     return "type-system";
   };
 
   // Computed summary metrics
   const totalCount = notifications.length;
-  const tasksCount = notifications.filter(n => (n.type || "").toLowerCase().includes("task")).length;
-  const approvalsCount = notifications.filter(n => (n.type || "").toLowerCase().includes("approval")).length;
-  const systemCount = notifications.filter(n => {
-    const t = (n.type || "").toLowerCase();
-    return t.includes("ai") || t.includes("system") || t.includes("faculty") || t.includes("employee") || t.includes("calendar");
+  const tasksCount = notifications.filter((n) => {
+    const c = getNotificationCategory(n);
+    return c === "task" || c === "task_request";
+  }).length;
+  const approvalsCount = notifications.filter(
+    (n) => getNotificationCategory(n) === "approval"
+  ).length;
+  const systemCount = notifications.filter((n) => {
+    const c = getNotificationCategory(n);
+    return c === "ai" || c === "system" || c === "employees" || c === "calendar" || c === "goal";
   }).length;
 
   const highPriorityCount = notifications.filter(n => (n.priority || "").toLowerCase() === "high").length;
@@ -218,8 +223,20 @@ export default function Notifications() {
 
         // Type filter
         if (typeFilter !== "ALL") {
+          const cat = getNotificationCategory(notif);
           const t = (notif.type || "").toLowerCase();
-          if (!t.includes(typeFilter.toLowerCase())) return false;
+          if (typeFilter === "task" && cat !== "task" && cat !== "task_request") return false;
+          if (typeFilter === "approval" && cat !== "approval") return false;
+          if (typeFilter === "goal" && cat !== "goal") return false;
+          if (typeFilter === "faculty" && cat !== "employees") return false;
+          if (typeFilter === "calendar" && cat !== "calendar") return false;
+          if (
+            typeFilter === "ai" &&
+            !["ai", "system", "employees", "calendar", "goal"].includes(cat) &&
+            !t.includes("ai")
+          ) {
+            return false;
+          }
         }
 
         // Priority filter
@@ -489,11 +506,12 @@ export default function Notifications() {
               className="nc-select"
             >
               <option value="ALL">All Categories</option>
-              <option value="task">Tasks</option>
+              <option value="task">Tasks & Requests</option>
               <option value="approval">Approvals</option>
+              <option value="goal">Goals & Milestones</option>
               <option value="faculty">Faculty & Staff</option>
               <option value="calendar">Calendar & Events</option>
-              <option value="ai">AI Recommendations</option>
+              <option value="ai">AI & System</option>
             </select>
 
             {/* Priority Selector */}
@@ -576,7 +594,7 @@ export default function Notifications() {
           </div>
         ) : (
           filteredNotifications.map((notif) => {
-            const typeClass = getTypeClass(notif.type);
+            const typeClass = getTypeClass(notif);
             const isUnread = !notif.is_read;
             const priorityLower = (notif.priority || "Medium").toLowerCase();
 
@@ -589,7 +607,7 @@ export default function Notifications() {
                 <div className="nc-card-main">
                   {/* Icon */}
                   <div className={`nc-card-icon ${typeClass}`}>
-                    {renderNotificationIcon(notif.type, notif.icon)}
+                    {renderNotificationIcon(notif)}
                   </div>
 
                   {/* Body */}
@@ -634,9 +652,10 @@ export default function Notifications() {
                 <div className="nc-card-actions">
                   {/* Direct Navigation Button */}
                   <button
+                    type="button"
                     onClick={(e) => handleDirectNavigate(e, notif)}
                     className="nc-navigate-btn"
-                    title="Open related page"
+                    title="View related item"
                   >
                     <span>View</span>
                     <ArrowRight size={13} />
@@ -644,6 +663,7 @@ export default function Notifications() {
 
                   {/* Mark as read/unread toggle */}
                   <button
+                    type="button"
                     onClick={(e) => {
                       e.stopPropagation();
                       if (notif.is_read) {
@@ -687,8 +707,8 @@ export default function Notifications() {
           <div className="nc-modal" onClick={(e) => e.stopPropagation()}>
             <div className="nc-modal-header">
               <div className="nc-modal-title-group">
-                <div className={`nc-card-icon ${getTypeClass(selectedNotif.type)}`}>
-                  {renderNotificationIcon(selectedNotif.type, selectedNotif.icon)}
+                <div className={`nc-card-icon ${getTypeClass(selectedNotif)}`}>
+                  {renderNotificationIcon(selectedNotif)}
                 </div>
                 <div>
                   <h3>{selectedNotif.title}</h3>
@@ -756,7 +776,11 @@ export default function Notifications() {
               </div>
 
               <button
+                type="button"
                 onClick={() => {
+                  if (!selectedNotif.is_read) {
+                    markAsRead(selectedNotif.id);
+                  }
                   const route = getNotificationRoute(selectedNotif);
                   setSelectedNotif(null);
                   navigate(route);

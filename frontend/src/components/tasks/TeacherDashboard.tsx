@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useSearchParams } from "react-router-dom";
 import { tasksApi, aiApi } from "../../api";
 import { TaskResponse, AIPriorityItem } from "../../types";
 import { useAuth } from "../../contexts/AuthContext";
@@ -10,6 +11,7 @@ import { getTaskVerificationState } from "../../utils/taskVerification";
 
 export default function TeacherDashboard() {
   const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [tasks, setTasks] = useState<TaskResponse[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -23,6 +25,24 @@ export default function TeacherDashboard() {
   useEffect(() => {
     fetchData();
   }, []);
+
+  useEffect(() => {
+    if (loading || tasks.length === 0) return;
+    const taskId = searchParams.get("taskId");
+    const q = searchParams.get("q");
+    if (!taskId && !q) return;
+
+    const match = taskId
+      ? tasks.find((t) => t.id === taskId)
+      : tasks.find((t) => (t.title || "").toLowerCase() === (q || "").toLowerCase()) ||
+        tasks.find((t) => (t.title || "").toLowerCase().includes((q || "").toLowerCase()));
+
+    if (match) {
+      setOpenInEditMode(false);
+      setSelectedTask(match);
+      setSearchParams({}, { replace: true });
+    }
+  }, [loading, tasks, searchParams, setSearchParams]);
 
   const fetchData = async () => {
     try {

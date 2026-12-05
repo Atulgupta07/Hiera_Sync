@@ -21,6 +21,7 @@ import {
   ListTodo
 } from "lucide-react";
 import { EventResponse, TaskResponse, NotificationResponse } from "../types";
+import { getNotificationTargetUrl } from "../utils/notificationNavigation";
 import "./Dashboard.css";
 
 export default function StudentDashboard() {
@@ -92,8 +93,8 @@ export default function StudentDashboard() {
     return notifications.filter((n) => !n.is_read).length;
   }, [notifications]);
 
-  const handleMarkAsRead = async (id: string, e: React.MouseEvent) => {
-    e.stopPropagation();
+  const handleMarkAsRead = async (id: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
     try {
       await notificationsApi.markAsRead(id);
       setNotifications((prev) =>
@@ -102,6 +103,14 @@ export default function StudentDashboard() {
     } catch (err) {
       console.error("Failed to mark notification as read", err);
     }
+  };
+
+  const handleViewNotification = async (notif: NotificationResponse, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!notif.is_read) {
+      await handleMarkAsRead(notif.id);
+    }
+    navigate(getNotificationTargetUrl(notif, user?.role));
   };
 
   const handleMarkAllRead = async () => {
@@ -465,14 +474,24 @@ export default function StudentDashboard() {
                 <Bell size={18} style={{ color: "#4f46e5" }} />
                 <h3 style={{ fontSize: "1rem", fontWeight: 600, color: "#111827", margin: 0 }}>Notifications</h3>
               </div>
-              {unreadCount > 0 && (
+              <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
+                {unreadCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleMarkAllRead}
+                    style={{ fontSize: "0.75rem", color: "#4f46e5", background: "none", border: "none", cursor: "pointer", fontWeight: 600 }}
+                  >
+                    Mark all read
+                  </button>
+                )}
                 <button
-                  onClick={handleMarkAllRead}
-                  style={{ fontSize: "0.75rem", color: "#4f46e5", background: "none", border: "none", cursor: "pointer", fontWeight: 600 }}
+                  type="button"
+                  onClick={() => navigate("/notifications")}
+                  style={{ fontSize: "0.75rem", color: "#6b7280", background: "none", border: "none", cursor: "pointer", fontWeight: 600 }}
                 >
-                  Mark all read
+                  View All
                 </button>
-              )}
+              </div>
             </div>
 
             {notifications.length === 0 ? (
@@ -482,6 +501,7 @@ export default function StudentDashboard() {
                 {notifications.slice(0, 6).map((notif) => (
                   <div
                     key={notif.id}
+                    onClick={(e) => handleViewNotification(notif, e)}
                     style={{
                       padding: "0.65rem",
                       borderRadius: "6px",
@@ -490,22 +510,33 @@ export default function StudentDashboard() {
                       display: "flex",
                       justifyContent: "space-between",
                       alignItems: "flex-start",
-                      gap: "0.5rem"
+                      gap: "0.5rem",
+                      cursor: "pointer"
                     }}
                   >
-                    <div>
+                    <div style={{ minWidth: 0, flex: 1 }}>
                       <strong style={{ fontSize: "0.82rem", color: "#111827", display: "block" }}>{notif.title}</strong>
                       <p style={{ fontSize: "0.78rem", color: "#4b5563", margin: "0.15rem 0 0 0" }}>{notif.message}</p>
                     </div>
-                    {!notif.is_read && (
+                    <div style={{ display: "flex", alignItems: "center", gap: "0.25rem", flexShrink: 0 }}>
                       <button
-                        title="Mark as read"
-                        onClick={(e) => handleMarkAsRead(notif.id, e)}
-                        style={{ background: "none", border: "none", color: "#4f46e5", cursor: "pointer", padding: "0.2rem" }}
+                        type="button"
+                        onClick={(e) => handleViewNotification(notif, e)}
+                        style={{ fontSize: "0.72rem", color: "#4338ca", background: "#ffffff", border: "1px solid #c7d2fe", borderRadius: "6px", cursor: "pointer", padding: "0.2rem 0.5rem", fontWeight: 600 }}
                       >
-                        <CheckCircle2 size={16} />
+                        View
                       </button>
-                    )}
+                      {!notif.is_read && (
+                        <button
+                          type="button"
+                          title="Mark as read"
+                          onClick={(e) => handleMarkAsRead(notif.id, e)}
+                          style={{ background: "none", border: "none", color: "#4f46e5", cursor: "pointer", padding: "0.2rem" }}
+                        >
+                          <CheckCircle2 size={16} />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>

@@ -229,8 +229,8 @@ function LandingPage() {
 function App() {
   return (
     <AuthProvider>
-      <NotificationProvider>
-        <BrowserRouter>
+      <BrowserRouter>
+        <NotificationProvider>
           <Suspense
             fallback={
               <div className="app-loading">
@@ -324,8 +324,8 @@ function App() {
 
             <Chatbot />
           </Suspense>
-        </BrowserRouter>
-      </NotificationProvider>
+        </NotificationProvider>
+      </BrowserRouter>
     </AuthProvider>
   );
 }

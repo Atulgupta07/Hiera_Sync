@@ -1,14 +1,18 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { notificationsApi } from '../api';
 import { NotificationResponse } from '../types';
 import { useAuth } from './AuthContext';
+import { getNotificationTargetUrl } from '../utils/notificationNavigation';
 
 interface ToastItem {
   id: string;
+  notifId?: string;
   title: string;
   message: string;
   icon?: string;
   targetRoute?: string;
+  notif?: NotificationResponse;
 }
 
 interface NotificationContextType {
@@ -21,13 +25,14 @@ interface NotificationContextType {
   markAsUnread: (id: string) => Promise<void>;
   markAllAsRead: () => Promise<void>;
   deleteNotification: (id: string) => Promise<void>;
-  showToast: (title: string, message: string, icon?: string, targetRoute?: string) => void;
+  showToast: (title: string, message: string, icon?: string, targetRoute?: string, notif?: NotificationResponse) => void;
 }
 
 const NotificationContext = createContext<NotificationContextType | undefined>(undefined);
 
 export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user } = useAuth();
+  const navigate = useNavigate();
   const [notifications, setNotifications] = useState<NotificationResponse[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -36,15 +41,26 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const seenNotifIdsRef = useRef<Set<string>>(new Set());
   const initialFetchDoneRef = useRef<boolean>(false);
 
-  const showToast = useCallback((title: string, message: string, icon: string = "🔔", targetRoute: string = "/notifications") => {
-    setToast({
-      id: Date.now().toString(),
-      title,
-      message,
-      icon,
-      targetRoute
-    });
-  }, []);
+  const showToast = useCallback(
+    (
+      title: string,
+      message: string,
+      icon: string = "🔔",
+      targetRoute: string = "/notifications",
+      notif?: NotificationResponse
+    ) => {
+      setToast({
+        id: Date.now().toString(),
+        notifId: notif?.id,
+        title,
+        message,
+        icon,
+        targetRoute,
+        notif,
+      });
+    },
+    []
+  );
 
   const fetchNotifications = useCallback(async () => {
     if (!user) {
@@ -67,7 +83,8 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
             latest.title,
             latest.message,
             latest.icon || "🔔",
-            latest.target_route || "/notifications"
+            latest.target_route || "/notifications",
+            latest
           );
         }
       }
@@ -181,11 +198,17 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
             <p className="text-xs text-slate-300 mt-1 leading-relaxed line-clamp-2">{toast.message}</p>
             <div className="mt-3 flex items-center gap-2">
               <button
+                type="button"
                 onClick={() => {
-                  const route = toast.targetRoute || "/notifications";
+                  const activeToast = toast;
                   setToast(null);
-                  window.location.hash = route;
-                  window.location.pathname = route;
+                  if (activeToast.notifId) {
+                    markAsRead(activeToast.notifId);
+                  }
+                  const targetUrl = activeToast.notif
+                    ? getNotificationTargetUrl(activeToast.notif, user?.role)
+                    : activeToast.targetRoute || "/notifications";
+                  navigate(targetUrl);
                 }}
                 className="text-xs bg-indigo-600 hover:bg-indigo-500 text-white font-bold px-3 py-1.5 rounded-lg shadow-sm transition"
               >

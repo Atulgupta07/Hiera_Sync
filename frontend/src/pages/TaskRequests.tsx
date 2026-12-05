@@ -1,16 +1,39 @@
 import { useState, useEffect } from "react";
+import { useSearchParams } from "react-router-dom";
 import { requestsApi } from "../api";
 import { TaskRequestResponse } from "../types";
 import { useAuth } from "../contexts/AuthContext";
 
 export default function TaskRequests() {
   const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [requests, setRequests] = useState<TaskRequestResponse[]>([]);
   const [loading, setLoading] = useState(true);
+  const [highlightedRequestId, setHighlightedRequestId] = useState<string | null>(null);
 
   useEffect(() => {
     fetchRequests();
   }, []);
+
+  useEffect(() => {
+    if (loading || requests.length === 0) return;
+    const requestId = searchParams.get("requestId");
+    const q = searchParams.get("q");
+    if (!requestId && !q) return;
+
+    const match = requestId
+      ? requests.find((r) => r.id === requestId)
+      : requests.find((r) => (r.title || "").toLowerCase().includes((q || "").toLowerCase()));
+
+    if (match) {
+      setHighlightedRequestId(match.id);
+      setTimeout(() => {
+        const el = document.getElementById(`task-request-row-${match.id}`);
+        el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 100);
+    }
+    setSearchParams({}, { replace: true });
+  }, [loading, requests, searchParams, setSearchParams]);
 
   const fetchRequests = async () => {
     try {
@@ -90,7 +113,11 @@ export default function TaskRequests() {
           </thead>
           <tbody className="bg-white divide-y divide-gray-200">
             {requests.map(req => (
-              <tr key={req.id}>
+              <tr
+                key={req.id}
+                id={`task-request-row-${req.id}`}
+                className={highlightedRequestId === req.id ? "bg-indigo-50/70" : ""}
+              >
                 <td className="px-6 py-4 whitespace-nowrap">{req.title}</td>
                 <td className="px-6 py-4 whitespace-nowrap">{req.requester_name}</td>
                 <td className="px-6 py-4 whitespace-nowrap">

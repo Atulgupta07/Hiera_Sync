@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { eventsApi, employeesApi, aiApi } from "../api";
 import { EventResponse, EmployeeResponse, InstitutionalCalendarUploadResponse } from "../types";
 import { institutionalCalendarApi } from "../api/institutionalCalendar";
@@ -55,6 +56,7 @@ const typeClass: Record<ActivityType, string> = {
 
 export default function CalendarPage() {
   const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [events, setEvents] = useState<EventResponse[]>([]);
   const [facultyList, setFacultyList] = useState<EmployeeResponse[]>([]);
 
@@ -94,6 +96,23 @@ export default function CalendarPage() {
   useEffect(() => {
     loadCalendar();
   }, []);
+
+  useEffect(() => {
+    if (loading || events.length === 0) return;
+    const eventId = searchParams.get("eventId");
+    const q = searchParams.get("q");
+    if (!eventId && !q) return;
+
+    const match = eventId
+      ? events.find((e) => String(e.id) === String(eventId))
+      : events.find((e) => (e.title || "").toLowerCase() === (q || "").toLowerCase()) ||
+        events.find((e) => (e.title || "").toLowerCase().includes((q || "").toLowerCase()));
+
+    if (match) {
+      setSelectedEvent(match);
+    }
+    setSearchParams({}, { replace: true });
+  }, [loading, events, searchParams, setSearchParams]);
 
   /* =========================================================
      LOAD CALENDAR

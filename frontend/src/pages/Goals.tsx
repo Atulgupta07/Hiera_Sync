@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { departmentsApi, employeesApi, goalsApi } from "../api";
 import { DepartmentResponse } from "../api/departments";
 import {
@@ -79,6 +80,7 @@ function formatLabel(value: string) {
 
 export default function Goals() {
   const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const normalizedRole = (user?.role || "").toUpperCase();
   const isAdmin = normalizedRole === "ADMIN" || normalizedRole === "PRINCIPAL";
   const isHod = normalizedRole === "HOD";
@@ -144,6 +146,50 @@ export default function Goals() {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (loading) return;
+    const tab = searchParams.get("tab");
+    const goalId = searchParams.get("goalId");
+    const proposalId = searchParams.get("proposalId");
+    const q = searchParams.get("q");
+    if (!tab && !goalId && !proposalId && !q) return;
+
+    if (tab === "proposals" || proposalId) {
+      setMainTab("proposals");
+      const pMatch = proposalId
+        ? proposals.find((p) => p.id === proposalId)
+        : q
+        ? proposals.find((p) => (p.title || "").toLowerCase().includes(q.toLowerCase()))
+        : undefined;
+      if (pMatch) {
+        if (canManageGoals && ["PENDING_REVIEW", "UNDER_REVIEW"].includes((pMatch.status || "").toUpperCase())) {
+          setReviewingProposal(pMatch);
+        } else {
+          setSearchQuery(pMatch.title || "");
+        }
+      } else if (q) {
+        setSearchQuery(q);
+      }
+      setSearchParams({}, { replace: true });
+      return;
+    }
+
+    const gMatch = goalId
+      ? goals.find((g) => g.id === goalId)
+      : q
+      ? goals.find((g) => (g.title || "").toLowerCase() === q.toLowerCase()) ||
+        goals.find((g) => (g.title || "").toLowerCase().includes(q.toLowerCase()))
+      : undefined;
+
+    if (gMatch) {
+      setMainTab("goals");
+      setDetailGoalId(gMatch.id);
+    } else if (q) {
+      setSearchQuery(q);
+    }
+    setSearchParams({}, { replace: true });
+  }, [loading, goals, proposals, searchParams, setSearchParams, canManageGoals]);
 
   const deptNameById = useMemo(() => {
     const map: Record<string, string> = {};
