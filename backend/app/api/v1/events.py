@@ -920,7 +920,9 @@ def create_event(
                 message=f"{current_user.name} submitted an event '{db_event['title']}' on {db_event['start_date']} requiring your approval.",
                 target_route="/approvals",
                 priority=db_event.get("priority", "High"),
-                icon="📋"
+                icon="📋",
+                entity_id=approval_id,
+                entity_type="approval",
             )
         except Exception as e:
             logger.error(f"Failed to notify HOD {hod_user.id}: {e}")
@@ -946,7 +948,9 @@ def create_event(
                 message=f"You have been assigned to '{db_event['title']}' on {db_event['start_date']} at {db_event['start_time']}.",
                 target_route="/calendar",
                 priority=db_event.get("priority", "Medium"),
-                icon="📅"
+                icon="📅",
+                entity_id=event_id,
+                entity_type="event",
             )
         except Exception as e:
             logger.error(f"Failed to create in-app notification for {pid}: {e}")
@@ -1109,7 +1113,9 @@ def update_event(
                         message=f"{current_user.name} rescheduled '{update_data.get('title', old_data.get('title'))}' from {old_start} to {new_start}, requiring your approval.",
                         target_route="/approvals",
                         priority=update_data.get("priority", old_data.get("priority", "High")),
-                        icon="📋"
+                        icon="📋",
+                        entity_id=approval_id,
+                        entity_type="approval",
                     )
                 except Exception as e:
                     logger.error(f"Failed to notify HOD on event reschedule: {e}")
@@ -1158,7 +1164,9 @@ def update_event(
                     message=f"'{normalized['title']}' has been rescheduled to {normalized['start_date']} at {normalized.get('start_time', '')}.",
                     target_route="/calendar",
                     priority=normalized.get("priority", "Medium"),
-                    icon="⏰"
+                    icon="⏰",
+                    entity_id=event_id,
+                    entity_type="event",
                 )
             except Exception as e:
                 logger.error(f"Notification error on activity reschedule: {e}")

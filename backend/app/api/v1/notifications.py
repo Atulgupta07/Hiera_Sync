@@ -24,6 +24,7 @@ DEFAULT_NOTIFICATIONS = [
         "type": "Task",
         "priority": "High",
         "target_route": "/tasks",
+        "entity_type": "task",
         "icon": "📋",
         "status": "New",
         "is_read": False,
@@ -37,6 +38,7 @@ DEFAULT_NOTIFICATIONS = [
         "type": "Approval",
         "priority": "High",
         "target_route": "/approvals",
+        "entity_type": "approval",
         "icon": "✅",
         "status": "Pending",
         "is_read": False,
@@ -50,6 +52,7 @@ DEFAULT_NOTIFICATIONS = [
         "type": "Calendar",
         "priority": "Medium",
         "target_route": "/calendar",
+        "entity_type": "event",
         "icon": "⏰",
         "status": "Important",
         "is_read": False,
@@ -63,6 +66,7 @@ DEFAULT_NOTIFICATIONS = [
         "type": "Employees",
         "priority": "Low",
         "target_route": "/employees",
+        "entity_type": "employee",
         "icon": "👨‍🏫",
         "status": "Updated",
         "is_read": True,
@@ -76,6 +80,7 @@ DEFAULT_NOTIFICATIONS = [
         "type": "AI",
         "priority": "Medium",
         "target_route": "/ai",
+        "entity_type": "ai",
         "icon": "🤖",
         "status": "AI Alert",
         "is_read": True,
@@ -387,7 +392,9 @@ def trigger_notification(
     message: str,
     target_route: str = "/tasks",
     priority: str = "Medium",
-    icon: str = "🔔"
+    icon: str = "🔔",
+    entity_id: Optional[str] = None,
+    entity_type: Optional[str] = None,
 ):
     """
     Safely triggers a notification using deterministic ID hashing to avoid
@@ -399,7 +406,7 @@ def trigger_notification(
         unread_count_cache.delete(f"unread_{user_id}")
 
         # Deterministic doc ID based on content to naturally deduplicate without reading
-        notif_hash = hashlib.md5(f"{user_id}_{title}_{message}".encode("utf-8")).hexdigest()[:16]
+        notif_hash = hashlib.md5(f"{user_id}_{title}_{message}_{entity_id or ''}".encode("utf-8")).hexdigest()[:16]
         notif_id = f"notif_{notif_hash}"
 
         db_notif = {
@@ -411,6 +418,8 @@ def trigger_notification(
             "type": notif_type,
             "priority": priority,
             "target_route": target_route,
+            "entity_id": entity_id,
+            "entity_type": entity_type,
             "icon": icon,
             "status": "New",
             "is_read": False,

@@ -89,7 +89,9 @@ def create_task_comment(
             f"{current_user.name} mentioned you in task: {task_data.get('title')}", 
             "/tasks",
             "Medium",
-            "💬"
+            "💬",
+            entity_id=task_id,
+            entity_type="task",
         )
         
     # Also notify the assignee if HOD commented, or HOD if assignee commented (if not mentioned directly)
@@ -102,7 +104,9 @@ def create_task_comment(
             f"{current_user.name} commented on your task: {task_data.get('title')}", 
             "/tasks",
             "Low",
-            "💬"
+            "💬",
+            entity_id=task_id,
+            entity_type="task",
         )
 
     return db_comment

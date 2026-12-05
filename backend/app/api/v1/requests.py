@@ -82,7 +82,9 @@ def create_task_request(
                         f"{current_user.name} submitted a {db_req['request_type']}: '{request.title}'",
                         "/task-requests",
                         request.priority or "Medium",
-                        "📋"
+                        "📋",
+                        entity_id=req_id,
+                        entity_type="task_request",
                     )
                     notified = True
         if not notified:
@@ -94,7 +96,9 @@ def create_task_request(
                 f"{current_user.name} submitted: '{request.title}'", 
                 "/task-requests",
                 request.priority or "Medium",
-                "📋"
+                "📋",
+                entity_id=req_id,
+                entity_type="task_request",
             )
     except Exception as e:
         print("Notification trigger error on request create:", e)
@@ -219,6 +223,7 @@ def update_task_request(
         
         # Notifications
         if update_dict["status"] == "APPROVED":
+            created_tid = update_dict.get("created_task_id") or req_data.get("created_task_id")
             trigger_notification(
                 db, 
                 req_data['requester_id'], 
@@ -227,7 +232,9 @@ def update_task_request(
                 f"Your request '{req_data.get('title')}' was approved and a task was created.", 
                 "/tasks",
                 "Medium",
-                "✅"
+                "✅",
+                entity_id=created_tid or req_id,
+                entity_type="task" if created_tid else "task_request",
             )
         elif update_dict["status"] == "REJECTED":
             reason = update_dict.get("rejection_reason", "No reason provided.")
@@ -239,7 +246,9 @@ def update_task_request(
                 f"Your request '{req_data.get('title')}' was rejected.\nReason: {reason}", 
                 "/task-requests",
                 "High",
-                "❌"
+                "❌",
+                entity_id=req_id,
+                entity_type="task_request",
             )
 
     doc_ref.update(update_dict)

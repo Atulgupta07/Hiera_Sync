@@ -94,7 +94,9 @@ def check_and_send_calendar_reminders():
                             message=f"Reminder: '{evt_title}' is scheduled for {start_date} at {start_time}.",
                             target_route="/calendar",
                             priority=evt.get("priority", "Medium"),
-                            icon="⏰"
+                            icon="⏰",
+                            entity_id=evt_id,
+                            entity_type="event",
                         )
                     except Exception as exc:
                         logger.error(f"In-app reminder error for user {pid}: {exc}")

@@ -185,6 +185,8 @@ def submit_proposal(
         priority="Medium",
         icon="💡",
         exclude_user_id=current_user.id,
+        entity_id=pid,
+        entity_type="goal_proposal",
     )
     return payload
 
@@ -243,6 +245,8 @@ def update_proposal(
             priority="Medium",
             icon="🔄",
             exclude_user_id=current_user.id,
+            entity_id=proposal_id,
+            entity_type="goal_proposal",
         )
     return updated
 
@@ -309,6 +313,8 @@ def review_proposal(
             message=f"Your proposal '{proposal.get('title')}' was rejected by {current_user.name}: {review.comments}",
             priority="High",
             icon="❌",
+            entity_id=proposal_id,
+            entity_type="goal_proposal",
         )
         return doc_ref.get().to_dict()
 
@@ -322,6 +328,8 @@ def review_proposal(
             message=f"{current_user.name} requested modifications to '{proposal.get('title')}': {review.comments}",
             priority="Medium",
             icon="✏️",
+            entity_id=proposal_id,
+            entity_type="goal_proposal",
         )
         return doc_ref.get().to_dict()
 
@@ -399,6 +407,8 @@ def review_proposal(
         message=f"'{proposal.get('title')}' was approved by {current_user.name}. Lead: {lead_name}.",
         priority="High",
         icon="✅",
+        entity_id=goal_id,
+        entity_type="goal",
     )
     return doc_ref.get().to_dict()
 
@@ -540,6 +550,8 @@ def create_goal(
         priority=db_goal.get("priority") or "Medium",
         icon="🎯",
         exclude_user_id=current_user.id,
+        entity_id=goal_id,
+        entity_type="goal",
     )
     return enrich_goal(db, db_goal, include_details=True)
 
@@ -615,6 +627,8 @@ def update_goal(
             priority="Medium",
             icon="🎯",
             exclude_user_id=current_user.id,
+            entity_id=goal_id,
+            entity_type="goal",
         )
     else:
         log_goal_activity(db, goal_id, current_user, "GOAL_UPDATED", f"Updated goal details for '{existing.get('title')}'.")
@@ -690,6 +704,8 @@ def request_goal_completion(
         priority="High",
         icon="📋",
         exclude_user_id=current_user.id,
+        entity_id=goal_id,
+        entity_type="goal",
     )
     return enrich_goal(db, _get_goal_or_404(db, goal_id), include_details=True)
 
@@ -743,6 +759,8 @@ def verify_goal_completion(
         priority="High",
         icon="✅" if decision == "APPROVE" else "⚠️",
         exclude_user_id=current_user.id,
+        entity_id=goal_id,
+        entity_type="goal",
     )
     return enrich_goal(db, _get_goal_or_404(db, goal_id), include_details=True)
 
@@ -852,6 +870,8 @@ def create_milestone(
             priority=db_m.get("priority") or "Medium",
             icon="📌",
             exclude_user_id=current_user.id,
+            entity_id=goal_id,
+            entity_type="goal",
         )
     return db_m
 
@@ -914,6 +934,8 @@ def update_milestone(
             priority="Medium",
             icon="📌",
             exclude_user_id=current_user.id,
+            entity_id=goal_id,
+            entity_type="goal",
         )
 
     return _get_milestone_or_404(db, goal_id, milestone_id)
@@ -1173,6 +1195,8 @@ def add_goal_checkin(
         priority="Low",
         icon="💬",
         exclude_user_id=current_user.id,
+        entity_id=goal_id,
+        entity_type="goal",
     )
     return doc
 
@@ -1240,6 +1264,8 @@ def submit_goal_evidence(
         priority="High",
         icon="📎",
         exclude_user_id=current_user.id,
+        entity_id=goal_id,
+        entity_type="goal",
     )
     return doc
 
@@ -1317,5 +1343,7 @@ def review_goal_evidence(
         priority="High" if decision != "APPROVE" else "Medium",
         icon="✅" if decision == "APPROVE" else "⚠️",
         exclude_user_id=current_user.id,
+        entity_id=goal_id,
+        entity_type="goal",
     )
     return ev_ref.get().to_dict()

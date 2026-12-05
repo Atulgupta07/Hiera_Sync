@@ -216,6 +216,9 @@ def notify_users(
     priority: str = "Medium",
     icon: str = "🎯",
     exclude_user_id: Optional[str] = None,
+    entity_id: Optional[str] = None,
+    entity_type: Optional[str] = "goal",
+    target_route: str = "/goals",
 ):
     seen = set()
     for uid in user_ids:
@@ -228,9 +231,11 @@ def notify_users(
             notif_type=notif_type,
             title=title,
             message=message,
-            target_route="/goals",
+            target_route=target_route,
             priority=priority,
             icon=icon,
+            entity_id=entity_id,
+            entity_type=entity_type,
         )
 
 
@@ -519,6 +524,8 @@ def _emit_milestone_deadline_notifications(db: Client, goal_data: dict, mileston
                 message=f"Milestone '{md.get('title')}' for goal '{goal_title}' was due on {md.get('due_date')}.",
                 priority="High",
                 icon="⚠️",
+                entity_id=goal_data.get("id"),
+                entity_type="goal",
             )
         elif 0 <= days_left <= 3:
             recipients = ([assignee] if assignee else []) + ([goal_data.get("lead_faculty_id")] if goal_data.get("lead_faculty_id") else [])
@@ -529,4 +536,6 @@ def _emit_milestone_deadline_notifications(db: Client, goal_data: dict, mileston
                 message=f"Milestone '{md.get('title')}' for goal '{goal_title}' is due on {md.get('due_date')}.",
                 priority="Medium",
                 icon="⏰",
+                entity_id=goal_data.get("id"),
+                entity_type="goal",
             )

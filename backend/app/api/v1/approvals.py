@@ -398,6 +398,8 @@ def _handle_synthesized_decision(
                 target_route="/calendar",
                 priority="High",
                 icon="✅" if is_approve else "❌",
+                entity_id=event_id,
+                entity_type="event",
             )
 
         return {
@@ -456,6 +458,8 @@ def _handle_synthesized_decision(
                 target_route="/tasks",
                 priority="High",
                 icon="✅" if is_approve else "❌",
+                entity_id=task_id,
+                entity_type="task",
             )
         if is_approve and tsk_data.get("assigned_id"):
             trigger_notification(
@@ -467,6 +471,8 @@ def _handle_synthesized_decision(
                 target_route="/tasks",
                 priority=tsk_data.get("priority", "Medium"),
                 icon="📋",
+                entity_id=task_id,
+                entity_type="task",
             )
 
         return {
@@ -532,6 +538,8 @@ def _handle_synthesized_decision(
                 target_route="/tasks",
                 priority="High",
                 icon="✅" if is_approve else "❌",
+                entity_id=task_id,
+                entity_type="task",
             )
 
         return {
@@ -606,6 +614,8 @@ def _handle_synthesized_decision(
                 target_route="/tasks",
                 priority="High",
                 icon="✅" if is_approve else "❌",
+                entity_id=task_id,
+                entity_type="task",
             )
 
         return {
@@ -656,6 +666,8 @@ def _handle_synthesized_decision(
                 target_route="/dashboard" if is_approve else "/join-department",
                 priority="High",
                 icon="✅" if is_approve else "❌",
+                entity_id=req_id,
+                entity_type="join_request",
             )
 
         return {
@@ -779,7 +791,9 @@ def approve_request(
                         message=f"A task assigned to you has been approved by HOD: '{tsk_data.get('title')}'",
                         target_route="/tasks",
                         priority=tsk_data.get("priority", "Medium"),
-                        icon="📋"
+                        icon="📋",
+                        entity_id=task_id,
+                        entity_type="task",
                     )
                 except Exception as e:
                     logger.warning(f"Failed to notify assignee on task approval: {e}")
@@ -797,7 +811,9 @@ def approve_request(
                 message=f"HOD {current_user.name} approved your request: '{event_title}'.",
                 target_route="/tasks" if is_task else "/calendar",
                 priority="High",
-                icon="✅"
+                icon="✅",
+                entity_id=task_id if is_task else event_id,
+                entity_type="task" if is_task else "event",
             )
         except Exception as e:
             logger.error(f"Failed to notify requester {requester_id}: {e}")
@@ -901,7 +917,9 @@ def reject_request(
                 message=f"HOD {current_user.name} rejected your request '{event_title}'. Reason: {rejection_reason}",
                 target_route="/tasks" if is_task else "/calendar",
                 priority="High",
-                icon="❌"
+                icon="❌",
+                entity_id=task_id if is_task else event_id,
+                entity_type="task" if is_task else "event",
             )
         except Exception as e:
             logger.error(f"Failed to notify requester {requester_id}: {e}")
@@ -1045,15 +1063,18 @@ def admin_override_approval(
 
     if requester_id:
         try:
+            is_task = bool(task_id and not event_id)
             trigger_notification(
                 db=db,
                 user_id=requester_id,
                 notif_type="Approval",
                 title=f"Admin Override: {event_title} ({new_status})",
                 message=f"Administrator {current_user.name} enacted an institutional override ({new_status}) on '{event_title}'. Justification: {reason}",
-                target_route="/tasks" if task_id and not event_id else "/calendar",
+                target_route="/tasks" if is_task else "/calendar",
                 priority="High",
-                icon="⚖️"
+                icon="⚖️",
+                entity_id=task_id if is_task else event_id,
+                entity_type="task" if is_task else "event",
             )
         except Exception as e:
             logger.error(f"Failed to notify requester of override: {e}")
@@ -1068,7 +1089,9 @@ def admin_override_approval(
                 message=f"Administrator {current_user.name} reviewed '{event_title}' via override ({new_status}). Reason: {reason}",
                 target_route="/approvals",
                 priority="Medium",
-                icon="⚖️"
+                icon="⚖️",
+                entity_id=approval_id,
+                entity_type="approval",
             )
         except Exception as e:
             logger.error(f"Failed to notify HOD of override: {e}")
