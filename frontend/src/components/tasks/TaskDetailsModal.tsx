@@ -140,6 +140,7 @@ export default function TaskDetailsModal({
     const fRole = (f.role || "").toUpperCase();
     if (fRole === "ADMIN" || fRole === "STUDENT" || fRole === "STUDENT_REP") return false;
     if (isHodRole && fRole === "HOD") return false;
+    if (isHodRole && user?.department_id && f.department_id && f.department_id !== user.department_id) return false;
     return true;
   });
 
@@ -1239,14 +1240,14 @@ export default function TaskDetailsModal({
           {/* 6. REFERENCE DOCS & FILES TAB */}
           {activeTab === 'FILES' && (
             <div className="max-w-3xl mx-auto">
-              <TaskAttachments taskId={task.id} />
+              <TaskAttachments taskId={currentTask.id} />
             </div>
           )}
 
           {/* 7. COMMENTS & AUDIT TRAIL TAB */}
           {activeTab === 'COMMENTS' && (
             <div className="max-w-3xl mx-auto">
-              <TaskComments taskId={task.id} />
+              <TaskComments taskId={currentTask.id} />
             </div>
           )}
         </div>

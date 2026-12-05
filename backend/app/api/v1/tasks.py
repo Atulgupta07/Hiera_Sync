@@ -373,14 +373,15 @@ def get_tasks(
                 continue
 
         # Secure isolation for faculty
-        if current_user.role == RoleEnum.FACULTY:
+        if current_user.role in [RoleEnum.FACULTY, RoleEnum.TEACHER]:
             is_assigned = False
-            a_ids = data.get("assignee_ids", [])
+            a_ids = list(data.get("assignee_ids") or [])
+            assigned_str = (data.get("assigned") or "").lower()
             if current_user.id in a_ids:
                 is_assigned = True
             elif data.get("assigned_id") == current_user.id:
                 is_assigned = True
-            elif current_user.name.lower() in data.get("assigned", "").lower():
+            elif current_user.name and current_user.name.lower() in assigned_str:
                 is_assigned = True
             elif is_creator:
                 is_assigned = True

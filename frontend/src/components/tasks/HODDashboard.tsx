@@ -232,6 +232,7 @@ export default function HODDashboard() {
     const fRole = (f.role || "").toUpperCase();
     if (fRole === "ADMIN" || fRole === "STUDENT" || fRole === "STUDENT_REP") return false;
     if (isHodUser && fRole === "HOD") return false;
+    if (isHodUser && user?.department_id && f.department_id && f.department_id !== user.department_id) return false;
     return true;
   });
 
