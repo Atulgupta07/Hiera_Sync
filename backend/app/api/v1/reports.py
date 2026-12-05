@@ -163,11 +163,13 @@ def create_report(
     # Ownership or assignment check
     if current_user.role in [RoleEnum.ADMIN, RoleEnum.HOD]:
         is_assigned = True
-    elif current_user.id in task_data.get('assignee_ids', []):
+    elif current_user.id in (task_data.get('assignee_ids') or []):
         is_assigned = True
     elif task_data.get('assigned_id') == current_user.id:
         is_assigned = True
-    elif current_user.name.lower() in task_data.get('assigned', '').lower():
+    elif current_user.name and current_user.name.lower() in (task_data.get('assigned') or '').lower():
+        is_assigned = True
+    elif task_data.get('creator_id') == current_user.id:
         is_assigned = True
         
     if not is_assigned:
@@ -287,11 +289,12 @@ def get_task_reports(
     
     # Scoping
     if current_user.role in [RoleEnum.FACULTY, RoleEnum.STUDENT, RoleEnum.STUDENT_REP, RoleEnum.TEACHER]:
-        task_data = task_doc.to_dict()
+        task_data = task_doc.to_dict() or {}
         is_assigned = (
-            current_user.id in task_data.get('assignee_ids', []) or
+            current_user.id in (task_data.get('assignee_ids') or []) or
             task_data.get('assigned_id') == current_user.id or
-            current_user.name.lower() in task_data.get('assigned', '').lower()
+            (bool(current_user.name) and current_user.name.lower() in (task_data.get('assigned') or '').lower()) or
+            task_data.get('creator_id') == current_user.id
         )
         if not is_assigned:
             raise HTTPException(status_code=403, detail="Not authorized to view reports for this task")

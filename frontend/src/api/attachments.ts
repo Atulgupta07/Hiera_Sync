@@ -26,4 +26,9 @@ export const attachmentsApi = {
     return response.json();
   },
   delete: (taskId: string, attachmentId: string) => client<{message: string}>(`/attachments/${taskId}/${attachmentId}`, { method: 'DELETE' }),
+  getDownloadUrl: (taskId: string, attachmentId: string): string => {
+    const token = getAuthToken();
+    const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000/api/v1';
+    return `${API_BASE_URL}/attachments/${taskId}/${attachmentId}/download?token=${encodeURIComponent(token || '')}`;
+  },
 };

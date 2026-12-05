@@ -1,6 +1,7 @@
-import { useState, useEffect } from 'react';
-import { ReportResponse, ReportCreate } from '../../types';
+import React, { useState, useEffect, useRef } from 'react';
+import { ReportResponse, ReportCreate, TaskAttachmentResponse } from '../../types';
 import { reportsApi } from '../../api/reports';
+import { attachmentsApi } from '../../api/attachments';
 import { 
   CheckCircle2, 
   XCircle, 
@@ -10,8 +11,19 @@ import {
   AlertTriangle, 
   ShieldCheck, 
   CheckCheck,
-  RotateCcw
+  RotateCcw,
+  Upload,
+  Paperclip,
+  Download,
+  X
 } from 'lucide-react';
+
+function formatReportDateTime(raw?: string): string {
+  if (!raw) return '';
+  const normalized = raw.endsWith('Z') || raw.includes('+') ? raw : `${raw}Z`;
+  const parsed = new Date(normalized);
+  return isNaN(parsed.getTime()) ? raw : parsed.toLocaleString();
+}
 
 interface TaskReportsProps {
   taskId: string;
@@ -34,7 +46,10 @@ export default function TaskReports({
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [resubmitTarget, setResubmitTarget] = useState<ReportResponse | null>(null);
-  const [newReport, setNewReport] = useState<ReportCreate>({ title: '', description: '', reported_progress: '50%' });
+  const [newReport, setNewReport] = useState<ReportCreate>({ title: '', description: '', reported_progress: '50%', attachments: [] });
+  const [proofFiles, setProofFiles] = useState<TaskAttachmentResponse[]>([]);
+  const [uploadingProof, setUploadingProof] = useState(false);
+  const proofInputRef = useRef<HTMLInputElement>(null);
   const [updating, setUpdating] = useState(false);
 
   // Review modal state for HOD/Admin
@@ -65,16 +80,48 @@ export default function TaskReports({
   const handleOpenSubmit = (reportToResubmit?: ReportResponse) => {
     if (reportToResubmit) {
       setResubmitTarget(reportToResubmit);
+      const existingAtts = reportToResubmit.attachments || [];
+      setProofFiles(existingAtts);
       setNewReport({
         title: `Resubmission: ${reportToResubmit.title.replace(/^Resubmission:\s*/, '')}`,
         description: reportToResubmit.description,
-        reported_progress: reportToResubmit.reported_progress || '50%'
+        reported_progress: reportToResubmit.reported_progress || '50%',
+        attachments: existingAtts
       });
     } else {
       setResubmitTarget(null);
-      setNewReport({ title: '', description: '', reported_progress: '50%' });
+      setProofFiles([]);
+      setNewReport({ title: '', description: '', reported_progress: '50%', attachments: [] });
     }
     setShowForm(true);
+  };
+
+  const handleProofFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      alert("Proof file size exceeds 10MB limit.");
+      return;
+    }
+    try {
+      setUploadingProof(true);
+      const uploaded = await attachmentsApi.upload(taskId, file);
+      setProofFiles(prev => [...prev, uploaded]);
+    } catch (err: any) {
+      alert("Proof file upload failed: " + (err.message || "Unknown error"));
+    } finally {
+      setUploadingProof(false);
+      if (proofInputRef.current) proofInputRef.current.value = '';
+    }
+  };
+
+  const removeProofChip = async (attId: string) => {
+    setProofFiles(prev => prev.filter(a => a.id !== attId));
+    try {
+      await attachmentsApi.delete(taskId, attId);
+    } catch {
+      // Ignore cleanup failures if already referenced by an earlier submission
+    }
   };
 
   const submitReport = async () => {
@@ -83,10 +130,14 @@ export default function TaskReports({
     }
     setUpdating(true);
     try {
-      await reportsApi.createTaskReport(taskId, newReport);
+      await reportsApi.createTaskReport(taskId, {
+        ...newReport,
+        attachments: proofFiles
+      });
       setShowForm(false);
       setResubmitTarget(null);
-      setNewReport({ title: '', description: '', reported_progress: '50%' });
+      setProofFiles([]);
+      setNewReport({ title: '', description: '', reported_progress: '50%', attachments: [] });
       await fetchReports();
       if (onReportReviewed) onReportReviewed();
       alert("Work report submitted successfully! It is now pending official verification by your HOD.");
@@ -166,7 +217,7 @@ export default function TaskReports({
       </div>
 
       {/* Submission Form */}
-      {showForm && !isHod && (
+      {showForm && allowSubmit && (
         <div className="bg-white p-4 rounded-xl border-2 border-indigo-200 space-y-3 shadow-md">
           <div className="flex items-center justify-between border-b border-slate-100 pb-2">
             <h4 className="text-xs font-bold uppercase tracking-wider text-indigo-700 flex items-center gap-1.5">
@@ -175,7 +226,7 @@ export default function TaskReports({
             </h4>
             <button 
               type="button"
-              onClick={() => { setShowForm(false); setResubmitTarget(null); }}
+              onClick={() => { setShowForm(false); setResubmitTarget(null); setProofFiles([]); }}
               className="text-xs text-slate-400 hover:text-slate-600 font-bold"
             >
               ✕ Cancel
@@ -217,6 +268,45 @@ export default function TaskReports({
               className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm h-24 focus:ring-2 focus:ring-indigo-500 outline-none"
             />
           </div>
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="block text-xs font-semibold text-slate-700">Attach Proof File(s)</label>
+              <input
+                type="file"
+                ref={proofInputRef}
+                onChange={handleProofFileUpload}
+                className="hidden"
+                accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.csv,.txt,.png,.jpg,.jpeg"
+              />
+              <button
+                type="button"
+                onClick={() => proofInputRef.current?.click()}
+                disabled={uploadingProof}
+                className="text-xs bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold px-3 py-1 rounded-lg border border-slate-300 transition flex items-center gap-1.5"
+              >
+                <Upload className="w-3.5 h-3.5 text-indigo-600" />
+                {uploadingProof ? 'Uploading...' : 'Upload Proof File'}
+              </button>
+            </div>
+            {proofFiles.length > 0 && (
+              <div className="flex flex-wrap gap-2 p-2.5 bg-slate-50 rounded-lg border border-slate-200">
+                {proofFiles.map(att => (
+                  <div key={att.id} className="inline-flex items-center gap-1.5 bg-white border border-indigo-200 text-xs px-2.5 py-1 rounded-md shadow-2xs">
+                    <Paperclip className="w-3 h-3 text-indigo-600 shrink-0" />
+                    <span className="font-medium text-slate-800 max-w-[180px] truncate" title={att.file_name}>{att.file_name}</span>
+                    <button
+                      type="button"
+                      onClick={() => removeProofChip(att.id)}
+                      className="text-slate-400 hover:text-rose-500 p-0.5"
+                      title="Remove proof file"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
           <div className="flex justify-between items-center pt-1 border-t border-slate-100">
             <span className="text-[11px] text-amber-800 bg-amber-50 px-2.5 py-1 rounded-md flex items-center gap-1 border border-amber-200">
               <ShieldCheck className="w-3.5 h-3.5 text-amber-600" /> Official verified progress ({currentVerifiedProgress}) stays protected until HOD accepts.
@@ -224,8 +314,8 @@ export default function TaskReports({
             <button 
               type="button"
               onClick={submitReport}
-              disabled={updating}
-              className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-sm transition"
+              disabled={updating || uploadingProof}
+              className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 shadow-sm transition disabled:opacity-50"
             >
               <Save className="w-4 h-4" /> {resubmitTarget ? "Resubmit to HOD" : "Submit for Verification"}
             </button>
@@ -255,6 +345,23 @@ export default function TaskReports({
             <p><strong>Claimed Progress:</strong> <span className="text-indigo-600 font-bold">{reviewingReport.reported_progress}</span></p>
             <p><strong>Current Official Verified:</strong> <span className="text-emerald-700 font-bold">{currentVerifiedProgress}</span></p>
             <p className="italic text-slate-600 mt-1">"{reviewingReport.description}"</p>
+            {reviewingReport.attachments && reviewingReport.attachments.length > 0 && (
+              <div className="pt-2 flex flex-wrap gap-1.5">
+                {reviewingReport.attachments.map((att) => (
+                  <a
+                    key={att.id}
+                    href={attachmentsApi.getDownloadUrl(taskId, att.id)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 bg-indigo-50 text-indigo-800 border border-indigo-200 px-2 py-0.5 rounded font-medium hover:bg-indigo-100"
+                  >
+                    <Paperclip className="w-3 h-3" />
+                    <span>{att.file_name}</span>
+                    <Download className="w-3 h-3" />
+                  </a>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -348,7 +455,7 @@ export default function TaskReports({
                     )}
                   </div>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    By <strong>{report.faculty_name}</strong> • Submitted {new Date(report.created_at).toLocaleString()}
+                    By <strong>{report.faculty_name}</strong> • Submitted {formatReportDateTime(report.created_at)}
                   </p>
                 </div>
                 <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-1 rounded-md ${
@@ -364,6 +471,24 @@ export default function TaskReports({
               <p className="text-xs text-slate-700 bg-slate-50 p-3 rounded-lg border border-slate-100 leading-relaxed whitespace-pre-wrap">
                 {report.description}
               </p>
+
+              {report.attachments && report.attachments.length > 0 && (
+                <div className="mt-2.5 flex flex-wrap gap-2">
+                  {report.attachments.map((att) => (
+                    <a
+                      key={att.id}
+                      href={attachmentsApi.getDownloadUrl(taskId, att.id)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 text-xs bg-indigo-50/80 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 px-2.5 py-1 rounded-md font-medium transition"
+                    >
+                      <Paperclip className="w-3 h-3 shrink-0" />
+                      <span className="max-w-[180px] truncate">{att.file_name}</span>
+                      <Download className="w-3 h-3 shrink-0" />
+                    </a>
+                  ))}
+                </div>
+              )}
               
               {/* Review notes and feedback */}
               {report.review_notes && (

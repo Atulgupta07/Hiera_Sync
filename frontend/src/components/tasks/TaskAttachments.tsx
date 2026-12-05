@@ -3,7 +3,6 @@ import { attachmentsApi } from '../../api';
 import { TaskAttachmentResponse } from '../../types';
 import { useAuth } from '../../contexts/AuthContext';
 import { Paperclip, FileText, Download, Trash2, Upload } from 'lucide-react';
-import { getAuthToken } from '../../api/client';
 
 export default function TaskAttachments({ taskId }: { taskId: string }) {
   const { user } = useAuth();
@@ -68,9 +67,7 @@ export default function TaskAttachments({ taskId }: { taskId: string }) {
   };
 
   const openFile = (att: TaskAttachmentResponse) => {
-    const token = getAuthToken();
-    const url = `http://localhost:8000/api/v1/attachments/${taskId}/${att.id}/download?token=${encodeURIComponent(token || "")}`;
-    window.open(url, '_blank');
+    window.open(attachmentsApi.getDownloadUrl(taskId, att.id), '_blank');
   };
 
   const hodReferences = attachments.filter(a => a.attachment_type === "HOD_REFERENCE" || a.uploaded_by_role === "HOD" || a.uploaded_by_role === "ADMIN");
