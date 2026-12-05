@@ -306,6 +306,8 @@ export interface TaskUpdate {
   reminder?: string;
   require_approval?: boolean;
   assigned_id?: string;
+  assignees?: string[];
+  assignee_ids?: string[];
   subtasks?: Subtask[];
   goal_id?: string;
   reschedule_reason?: string;
@@ -367,6 +369,8 @@ export interface NotificationCreate {
   type?: string;
   priority?: string;
   target_route?: string;
+  entity_id?: string;
+  entity_type?: string;
   icon?: string;
   status?: string;
   time?: string;

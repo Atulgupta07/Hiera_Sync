@@ -1,11 +1,12 @@
 import { useState, useEffect } from 'react';
 import { useAuth } from '../../contexts/AuthContext';
 import { TaskResponse, Subtask, EmployeeResponse } from '../../types';
-import { tasksApi } from '../../api';
+import { tasksApi, employeesApi } from '../../api';
 import TaskComments from './TaskComments';
 import TaskAttachments from './TaskAttachments';
 import TaskActivitySection from './TaskActivitySection';
 import TaskReports from './TaskReports';
+import FacultyMultiSelect from './FacultyMultiSelect';
 import { getTaskVerificationState } from '../../utils/taskVerification';
 import {
   CheckSquare,
@@ -39,6 +40,29 @@ const toDateInputValue = (val?: string) => {
   return val.length >= 10 ? val.slice(0, 10) : val;
 };
 
+const deriveTaskAssigneeIds = (
+  taskObj: TaskResponse,
+  members: EmployeeResponse[]
+): string[] => {
+  if (taskObj.assignee_ids && taskObj.assignee_ids.length > 0) {
+    return Array.from(new Set(taskObj.assignee_ids.filter(Boolean)));
+  }
+  if (taskObj.assigned_id) {
+    return [taskObj.assigned_id];
+  }
+  if (taskObj.assigned && members.length > 0) {
+    const names = taskObj.assigned
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    const matched = members
+      .filter((m) => names.includes((m.name || "").trim().toLowerCase()))
+      .map((m) => m.id);
+    if (matched.length > 0) return Array.from(new Set(matched));
+  }
+  return [];
+};
+
 export default function TaskDetailsModal({
   task,
   role,
@@ -57,6 +81,7 @@ export default function TaskDetailsModal({
   const [isEditing, setIsEditing] = useState(initialEditMode);
   const [editError, setEditError] = useState("");
   const [editSuccess, setEditSuccess] = useState("");
+  const [loadedFaculty, setLoadedFaculty] = useState<EmployeeResponse[]>(facultyList);
   const [editForm, setEditForm] = useState({
     title: task.title || "",
     description: task.description || "",
@@ -67,6 +92,7 @@ export default function TaskDetailsModal({
     estimated_effort: task.estimated_effort || "",
     category: task.category || "General",
     reschedule_reason: "",
+    assignee_ids: deriveTaskAssigneeIds(task, facultyList),
   });
   const [depData, setDepData] = useState<{
     prerequisites: any[];
@@ -88,6 +114,7 @@ export default function TaskDetailsModal({
   const isTeacherRole = normalizedRole === "FACULTY" || normalizedRole === "TEACHER";
   const isAssigneeForCurrentUser =
     user?.id === currentTask.assigned_id ||
+    Boolean(user?.id && (currentTask.assignee_ids || []).includes(user.id)) ||
     Boolean(user?.name && currentTask.assigned && currentTask.assigned.toLowerCase().includes(user.name.toLowerCase()));
   const isAdminAssignedToHod = isHodRole && (currentTask.creator_role || "").toUpperCase() === "ADMIN" && isAssigneeForCurrentUser;
   const isTeacherCreator = isTeacherRole && currentTask.creator_id === user?.id;
@@ -96,7 +123,25 @@ export default function TaskDetailsModal({
     currentTask.status === "Pending Approval" ||
     currentTask.is_active === false;
   const canEditTask = isAdmin || (isHodRole && !isAdminAssignedToHod) || (isTeacherCreator && isBeforeApproval);
-  void facultyList;
+  const canEditAssignees = isAdmin || (isHodRole && !isAdminAssignedToHod);
+
+  useEffect(() => {
+    if (facultyList.length > 0) {
+      setLoadedFaculty(facultyList);
+    } else if (canEditAssignees) {
+      employeesApi.getAll().then(setLoadedFaculty).catch(() => {});
+    }
+  }, [facultyList, canEditAssignees]);
+
+  const eligibleEditAssignees = loadedFaculty.filter((f, idx, arr) => {
+    if (f.status === "DELETED" || f.status === "INACTIVE") return false;
+    if (arr.findIndex((item) => item.id === f.id) !== idx) return false;
+    if (user?.id && f.id === user.id) return false;
+    const fRole = (f.role || "").toUpperCase();
+    if (fRole === "ADMIN" || fRole === "STUDENT" || fRole === "STUDENT_REP") return false;
+    if (isHodRole && fRole === "HOD") return false;
+    return true;
+  });
 
   useEffect(() => {
     setCurrentTask(task);
@@ -111,8 +156,9 @@ export default function TaskDetailsModal({
       estimated_effort: task.estimated_effort || "",
       category: task.category || "General",
       reschedule_reason: "",
+      assignee_ids: deriveTaskAssigneeIds(task, loadedFaculty),
     });
-  }, [task]);
+  }, [task, loadedFaculty]);
 
   useEffect(() => {
     // Fetch dependency info
@@ -264,6 +310,16 @@ export default function TaskDetailsModal({
       return;
     }
 
+    const dedupedAssigneeIds = Array.from(new Set((editForm.assignee_ids || []).filter(Boolean)));
+    if (canEditAssignees && eligibleEditAssignees.length > 0 && dedupedAssigneeIds.length === 0) {
+      setEditError("Please assign at least one faculty member.");
+      return;
+    }
+
+    const resolvedNames = dedupedAssigneeIds
+      .map((id) => loadedFaculty.find((f) => f.id === id)?.name)
+      .filter((n): n is string => Boolean(n));
+
     setUpdating(true);
     try {
       const updated = await tasksApi.update(currentTask.id, {
@@ -276,6 +332,18 @@ export default function TaskDetailsModal({
         estimated_effort: editForm.estimated_effort,
         category: editForm.category,
         reschedule_reason: editForm.reschedule_reason.trim() || undefined,
+        ...(canEditAssignees && dedupedAssigneeIds.length > 0
+          ? {
+              assignee_ids: dedupedAssigneeIds,
+              assigned_id: dedupedAssigneeIds[0],
+              ...(resolvedNames.length > 0
+                ? {
+                    assignees: resolvedNames,
+                    assigned: resolvedNames.join(", "),
+                  }
+                : {}),
+            }
+          : {}),
       });
       setCurrentTask(updated);
       setIsEditing(false);
@@ -486,6 +554,25 @@ export default function TaskDetailsModal({
                           className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white outline-none focus:ring-2 focus:ring-indigo-500"
                         />
                       </div>
+
+                      {canEditAssignees && (
+                        <div className="md:col-span-2">
+                          <label className="block font-semibold text-slate-700 mb-1 flex items-center justify-between">
+                            <span>Assigned Faculty *</span>
+                            <span className="text-[11px] text-indigo-600 font-semibold">
+                              {editForm.assignee_ids.length} Selected
+                            </span>
+                          </label>
+                          <FacultyMultiSelect
+                            employees={eligibleEditAssignees}
+                            selectedIds={editForm.assignee_ids}
+                            placeholder={isHodRole ? "Search and add faculty members..." : "Search and add HOD / faculty members..."}
+                            onChange={(nextIds) =>
+                              setEditForm({ ...editForm, assignee_ids: nextIds })
+                            }
+                          />
+                        </div>
+                      )}
 
                       <div>
                         <label className="block font-semibold text-slate-700 mb-1">Start Date</label>
@@ -781,9 +868,22 @@ export default function TaskDetailsModal({
                   
                   <div>
                     <span className="text-slate-400 block text-[10px]">Assigned To</span>
-                    <strong className="text-slate-800 text-xs flex items-center gap-1.5 mt-0.5">
-                      <UserIcon className="w-3.5 h-3.5 text-indigo-500" /> {currentTask.assigned}
-                    </strong>
+                    {currentTask.assignees && currentTask.assignees.length > 1 ? (
+                      <div className="flex flex-wrap gap-1 mt-1">
+                        {currentTask.assignees.map((name, idx) => (
+                          <span
+                            key={idx}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-800 border border-indigo-100 text-[11px] font-semibold"
+                          >
+                            <UserIcon className="w-3 h-3 text-indigo-500" /> {name}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <strong className="text-slate-800 text-xs flex items-center gap-1.5 mt-0.5">
+                        <UserIcon className="w-3.5 h-3.5 text-indigo-500" /> {currentTask.assignees?.[0] || currentTask.assigned}
+                      </strong>
+                    )}
                   </div>
 
                   <div>

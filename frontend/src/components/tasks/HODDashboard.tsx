@@ -1,8 +1,10 @@
 import { useState, useEffect, useRef } from "react";
+import { useSearchParams } from "react-router-dom";
 import { tasksApi, employeesApi, aiApi, attachmentsApi } from "../../api";
 import { TaskResponse, EmployeeResponse, TaskCreate, HODActionItem, FacultyPerformance } from "../../types";
 import { CheckCircle, Clock, AlertCircle, PlayCircle, Plus, Search, Calendar as CalendarIcon, AlignJustify, GitCommit, ChevronRight, Activity, Users, FileText, Paperclip, X, Pencil, ShieldAlert, Send } from "lucide-react";
 import TaskDetailsModal from "./TaskDetailsModal";
+import FacultyMultiSelect from "./FacultyMultiSelect";
 import { TaskCalendarView, TaskTimelineView } from "./TaskViews";
 import { analyticsApi } from "../../api/analytics";
 import { useAuth } from "../../contexts/AuthContext";
@@ -10,6 +12,7 @@ import { getTaskVerificationState } from "../../utils/taskVerification";
 
 export default function HODDashboard() {
   const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [tasks, setTasks] = useState<TaskResponse[]>([]);
   const [facultyList, setFacultyList] = useState<EmployeeResponse[]>([]);
   const [loading, setLoading] = useState(true);
@@ -21,7 +24,7 @@ export default function HODDashboard() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   
   const [taskForm, setTaskForm] = useState<TaskCreate>({
-    title: "", description: "", category: "General", assigned: "", assigned_id: "",
+    title: "", description: "", category: "General", assigned: "", assigned_id: "", assignees: [], assignee_ids: [],
     start_date: "", deadline: "", deadline_time: "", priority: "High",
     estimated_effort: "", reminder: "1 day before", require_approval: false,
     status: "Pending", progress: "0%", subtasks: []
@@ -38,6 +41,33 @@ export default function HODDashboard() {
   useEffect(() => {
     fetchData();
   }, []);
+
+  useEffect(() => {
+    if (loading || tasks.length === 0) return;
+    const taskId = searchParams.get("taskId");
+    const q = searchParams.get("q");
+    if (!taskId && !q) return;
+
+    const match = taskId
+      ? tasks.find((t) => t.id === taskId)
+      : tasks.find((t) => (t.title || "").toLowerCase() === (q || "").toLowerCase()) ||
+        tasks.find((t) => (t.title || "").toLowerCase().includes((q || "").toLowerCase()));
+
+    if (match) {
+      const fromAdmin = (match.creator_role || "").toUpperCase() === "ADMIN" || Boolean(match.is_admin_assigned);
+      if (fromAdmin && taskScopeTab === "ASSIGN_FACULTY") {
+        setTaskScopeTab("ALL");
+      } else if (!fromAdmin && taskScopeTab === "FROM_ADMIN") {
+        setTaskScopeTab("ALL");
+      }
+      setOpenInEditMode(false);
+      setSelectedTask(match);
+      setSearchParams({}, { replace: true });
+    } else if (q) {
+      setSearchTerm(q);
+      setSearchParams({}, { replace: true });
+    }
+  }, [loading, tasks, searchParams, setSearchParams, taskScopeTab]);
 
   const fetchData = async () => {
     try {
@@ -71,12 +101,32 @@ export default function HODDashboard() {
   };
 
   const handleCreateTask = async () => {
-    if(!taskForm.title || !taskForm.assigned_id || !taskForm.deadline) {
+    const selectedIds = Array.from(
+      new Set(
+        (taskForm.assignee_ids && taskForm.assignee_ids.length > 0
+          ? taskForm.assignee_ids
+          : taskForm.assigned_id
+          ? [taskForm.assigned_id]
+          : []
+        ).filter(Boolean)
+      )
+    );
+    if(!taskForm.title || selectedIds.length === 0 || !taskForm.deadline) {
       alert("Please fill required fields: Title, Assigned Faculty, and Deadline Date");
       return;
     }
-    const selectedFac = facultyList.find(f => f.id === taskForm.assigned_id);
-    const payload: TaskCreate = { ...taskForm, assigned: selectedFac ? selectedFac.name : "" };
+    const selectedUsers = selectedIds
+      .map(id => facultyList.find(f => f.id === id))
+      .filter((f): f is EmployeeResponse => Boolean(f));
+    const selectedNames = selectedUsers.map(f => f.name);
+    const payload: TaskCreate = {
+      ...taskForm,
+      assigned_id: selectedIds[0],
+      assigned: selectedNames.join(", "),
+      assignee_ids: selectedIds,
+      assignees: selectedNames,
+      department_id: selectedUsers[0]?.department_id || user?.department_id,
+    };
     try {
       const createdTask = await tasksApi.create(payload);
       if (attachedFile && createdTask?.id) {
@@ -92,7 +142,7 @@ export default function HODDashboard() {
       setAttachedFile(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
       setTaskForm({
-        title: "", description: "", category: "General", assigned: "", assigned_id: "",
+        title: "", description: "", category: "General", assigned: "", assigned_id: "", assignees: [], assignee_ids: [],
         start_date: "", deadline: "", deadline_time: "", priority: "High",
         estimated_effort: "", reminder: "1 day before", require_approval: false,
         status: "Pending", progress: "0%", subtasks: []
@@ -128,6 +178,8 @@ export default function HODDashboard() {
       category: adminTask.category || "General",
       assigned: "",
       assigned_id: "",
+      assignees: [],
+      assignee_ids: [],
       start_date: adminTask.start_date ? adminTask.start_date.slice(0, 10) : "",
       deadline: adminTask.deadline ? adminTask.deadline.slice(0, 10) : "",
       deadline_time: adminTask.deadline_time || "",
@@ -173,11 +225,22 @@ export default function HODDashboard() {
     return t.risk_level === "HIGH" && grp !== "COMPLETED" && grp !== "AWAITING_APPROVAL";
   }).length;
 
+  const eligibleAssignees = facultyList.filter((f, idx, arr) => {
+    if (f.status === "DELETED" || f.status === "INACTIVE") return false;
+    if (arr.findIndex(item => item.id === f.id) !== idx) return false;
+    if (user?.id && f.id === user.id) return false;
+    const fRole = (f.role || "").toUpperCase();
+    if (fRole === "ADMIN" || fRole === "STUDENT" || fRole === "STUDENT_REP") return false;
+    if (isHodUser && fRole === "HOD") return false;
+    return true;
+  });
+
   const filteredTasks = tasks.filter(t => {
     if (taskScopeTab === "FROM_ADMIN" && !isFromAdminTask(t)) return false;
     if (taskScopeTab === "ASSIGN_FACULTY" && isFromAdminTask(t)) return false;
     if (statusFilter && normalizeStatusGroup(t.status) !== statusFilter) return false;
-    if (searchTerm && !t.title.toLowerCase().includes(searchTerm.toLowerCase()) && !t.assigned?.toLowerCase().includes(searchTerm.toLowerCase())) return false;
+    const assignedText = [t.assigned || "", ...(t.assignees || [])].join(" ").toLowerCase();
+    if (searchTerm && !t.title.toLowerCase().includes(searchTerm.toLowerCase()) && !assignedText.includes(searchTerm.toLowerCase())) return false;
     return true;
   });
 
@@ -285,32 +348,29 @@ export default function HODDashboard() {
               <input type="text" className="w-full border p-2.5 rounded-lg bg-slate-50 focus:bg-white" value={taskForm.title} onChange={e => setTaskForm({...taskForm, title: e.target.value})} />
             </div>
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">Assign To *</label>
-              <select className="w-full border p-2.5 rounded-lg bg-slate-50 focus:bg-white" value={taskForm.assigned_id} onChange={e => setTaskForm({...taskForm, assigned_id: e.target.value})}>
-                <option value="">-- Select Faculty --</option>
-                {facultyList
-                  .filter((f, idx, arr) => {
-                    // Filter out inactive or deleted members
-                    if (f.status === "DELETED" || f.status === "INACTIVE") return false;
-                    // Deduplicate by ID
-                    if (arr.findIndex(item => item.id === f.id) !== idx) return false;
-                    // Disallow self-assignment
-                    if (user?.id && f.id === user.id) return false;
-                    // If current user is HOD, exclude other HODs and Admins (HOD assigns to departmental faculty only)
-                    if (user?.role === "HOD" && (f.role === "HOD" || f.role === "ADMIN")) return false;
-                    // Exclude Admins from task assignment targets
-                    if (f.role === "ADMIN") return false;
-                    return true;
-                  })
-                  .map(f => {
-                    const isCurrentHod = f.role === "HOD" || f.id === "zPxG680Zqnb28XW3iM7asW93JPX2" || f.name.toLowerCase().includes("rajesh");
-                    return (
-                      <option key={f.id} value={f.id}>
-                        {f.name} {isCurrentHod ? "(Current HOD)" : ""}
-                      </option>
-                    );
-                  })}
-              </select>
+              <label className="block text-sm font-medium text-slate-700 mb-1 flex items-center justify-between">
+                <span>Assign To *</span>
+                <span className="text-xs font-semibold text-indigo-600">
+                  {(taskForm.assignee_ids || []).length} Selected
+                </span>
+              </label>
+              <FacultyMultiSelect
+                employees={eligibleAssignees}
+                selectedIds={taskForm.assignee_ids || []}
+                placeholder={isHodUser ? "Search and select faculty members..." : "Search and select HOD / faculty members..."}
+                onChange={(nextIds) => {
+                  const names = nextIds
+                    .map(id => eligibleAssignees.find(f => f.id === id)?.name)
+                    .filter((n): n is string => Boolean(n));
+                  setTaskForm({
+                    ...taskForm,
+                    assignee_ids: nextIds,
+                    assigned_id: nextIds[0] || "",
+                    assignees: names,
+                    assigned: names.join(", "),
+                  });
+                }}
+              />
             </div>
             <div className="md:col-span-2">
               <label className="block text-sm font-medium text-slate-700 mb-1">Description</label>
@@ -531,7 +591,22 @@ export default function HODDashboard() {
                           )}
                         </div>
                       </td>
-                      <td className="px-5 py-3">{task.assigned}</td>
+                      <td className="px-5 py-3">
+                        {task.assignees && task.assignees.length > 1 ? (
+                          <div className="flex flex-wrap gap-1">
+                            {task.assignees.map((name, idx) => (
+                              <span
+                                key={idx}
+                                className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium bg-indigo-50 text-indigo-700 border border-indigo-100"
+                              >
+                                {name}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <span>{task.assignees?.[0] || task.assigned}</span>
+                        )}
+                      </td>
                       <td className="px-5 py-3">
                         <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
                           (task.priority || "").toUpperCase() === 'HIGH' ? 'bg-red-100 text-red-700' : (task.priority || "").toUpperCase() === 'MEDIUM' ? 'bg-amber-100 text-amber-700' : 'bg-blue-100 text-blue-700'

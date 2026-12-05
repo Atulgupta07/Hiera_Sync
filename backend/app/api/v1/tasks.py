@@ -335,9 +335,14 @@ def get_tasks(
         if current_user.department_id:
             dept_docs = list(db.collection('tasks').where(filter=FieldFilter('department_id', '==', current_user.department_id)).stream())
         assigned_docs = list(db.collection('tasks').where(filter=FieldFilter('assigned_id', '==', current_user.id)).stream())
+        multi_docs = []
+        try:
+            multi_docs = list(db.collection('tasks').where(filter=FieldFilter('assignee_ids', 'array_contains', current_user.id)).stream())
+        except Exception:
+            multi_docs = []
         seen_ids = set()
         all_raw_tasks = []
-        for doc in (dept_docs + assigned_docs):
+        for doc in (dept_docs + assigned_docs + multi_docs):
             t_data = doc.to_dict()
             t_id = t_data.get('id', doc.id)
             if t_id not in seen_ids:
@@ -348,9 +353,12 @@ def get_tasks(
     workload_map = {}
     for t in all_raw_tasks:
         if t.get("status") not in ["Completed", "Awaiting Approval"]:
-            assignee = t.get("assigned_id") or t.get("assigned")
-            if assignee:
-                workload_map[assignee] = workload_map.get(assignee, 0) + 1
+            t_a_ids = list(dict.fromkeys([uid for uid in (t.get("assignee_ids") or []) if uid] or ([t.get("assigned_id")] if t.get("assigned_id") else [])))
+            if t_a_ids:
+                for uid in t_a_ids:
+                    workload_map[uid] = workload_map.get(uid, 0) + 1
+            elif t.get("assigned"):
+                workload_map[t.get("assigned")] = workload_map.get(t.get("assigned"), 0) + 1
 
     for data in all_raw_tasks:
         # Prevent students and unapproved assignees from seeing tasks before HOD approval
@@ -383,8 +391,11 @@ def get_tasks(
             continue
         if status_filter and data.get("status", "").lower() != status_filter.lower():
             continue
-        if assigned_to and assigned_to.lower() not in data.get("assigned", "").lower():
-            continue
+        if assigned_to:
+            assigned_needle = assigned_to.lower()
+            assignee_haystack = " ".join([data.get("assigned", "")] + list(data.get("assignees") or [])).lower()
+            if assigned_needle not in assignee_haystack:
+                continue
             
         # Calculate dynamic risk
         assignee_key = data.get("assigned_id") or data.get("assigned")
@@ -394,6 +405,75 @@ def get_tasks(
         tasks.append(data)
 
     return tasks
+
+def _resolve_and_validate_assignees(
+    db: Client,
+    current_user: User,
+    candidate_ids: List[str],
+    fallback_dept_id: Optional[str] = None,
+):
+    """
+    Validate and deduplicate one or more task assignees, preserving backward
+    compatibility with single-faculty fields (`assigned_id`, `assigned`).
+    """
+    deduped_ids = list(dict.fromkeys([uid.strip() for uid in (candidate_ids or []) if uid and str(uid).strip()]))
+    if not deduped_ids:
+        return [], [], None, "", fallback_dept_id, False, None
+
+    sender_role = (current_user.role.value if hasattr(current_user.role, 'value') else str(current_user.role)).upper()
+    resolved_names: List[str] = []
+    assigned_roles: List[str] = []
+    first_dept_id = None
+
+    for uid in deduped_ids:
+        if uid == current_user.id:
+            raise HTTPException(status_code=400, detail="Self-assignment is not allowed. You cannot assign a task to yourself.")
+
+        u_doc = db.collection('users').document(uid).get()
+        if not u_doc.exists:
+            raise HTTPException(status_code=400, detail="Assigned user does not exist.")
+
+        assigned_user = u_doc.to_dict()
+        assignee_role = (assigned_user.get("role") or "").upper()
+
+        if (assigned_user.get("status") or "").upper() in ["DELETED", "INACTIVE"]:
+            raise HTTPException(status_code=400, detail="Cannot assign tasks to a deleted or inactive member.")
+
+        if sender_role == "ADMIN":
+            if assignee_role == "ADMIN":
+                raise HTTPException(status_code=400, detail="Admin-to-Admin task assignment is not allowed.")
+        elif sender_role == "HOD":
+            if assignee_role == "HOD":
+                raise HTTPException(status_code=400, detail="HOD-to-HOD task assignment is not allowed.")
+            if assignee_role == "ADMIN":
+                raise HTTPException(status_code=403, detail="HODs cannot assign tasks to Administrators.")
+            if assigned_user.get("department_id") and current_user.department_id and assigned_user.get("department_id") != current_user.department_id:
+                raise HTTPException(status_code=403, detail="HODs cannot assign tasks to users outside their authorized department.")
+        elif sender_role in ["FACULTY", "TEACHER"]:
+            if assignee_role in ["ADMIN", "HOD"]:
+                raise HTTPException(status_code=403, detail="Teachers cannot assign tasks to HODs or Administrators.")
+            if assignee_role in ["FACULTY", "TEACHER"]:
+                raise HTTPException(status_code=400, detail="Teacher-to-Teacher task assignment is not allowed.")
+        else:
+            raise HTTPException(status_code=403, detail="Students are not authorized to create or assign tasks.")
+
+        resolved_names.append(assigned_user.get("name") or uid)
+        assigned_roles.append(assignee_role)
+        if not first_dept_id and assigned_user.get("department_id"):
+            first_dept_id = assigned_user.get("department_id")
+
+    if sender_role == "ADMIN":
+        target_dept_id = first_dept_id or fallback_dept_id
+        is_admin_assigned = any(r == "HOD" for r in assigned_roles)
+    else:
+        target_dept_id = current_user.department_id
+        is_admin_assigned = False
+
+    primary_id = deduped_ids[0]
+    primary_role = assigned_roles[0]
+    combined_assigned = ", ".join(resolved_names)
+    return deduped_ids, resolved_names, primary_id, combined_assigned, target_dept_id, is_admin_assigned, primary_role
+
 
 @router.post("/", response_model=TaskResponse)
 def create_task(
@@ -409,68 +489,47 @@ def create_task(
     db_task['creator_name'] = current_user.name
     db_task['creator_role'] = current_user.role.value if hasattr(current_user.role, 'value') else str(current_user.role)
 
-    # Server-side validation of assignee & department resolution
+    # Collect one or more assignee IDs cleanly (preserving single assigned_id compatibility)
+    candidate_ids: List[str] = list(task.assignee_ids or [])
+    if task.assigned_id and task.assigned_id not in candidate_ids:
+        candidate_ids.insert(0, task.assigned_id)
+
     target_dept_id = current_user.department_id
-    assigned_user = None
-    if task.assigned_id:
-        u_doc = db.collection('users').document(task.assigned_id).get()
-        if not u_doc.exists:
-            raise HTTPException(status_code=400, detail="Assigned user does not exist.")
-        assigned_user = u_doc.to_dict()
-        assignee_role = (assigned_user.get("role") or "").upper()
-
-        sender_role = (current_user.role.value if hasattr(current_user.role, 'value') else str(current_user.role)).upper()
-
-        # Rule: Users must not assign tasks to themselves
-        if task.assigned_id == current_user.id:
-            raise HTTPException(status_code=400, detail="Self-assignment is not allowed. You cannot assign a task to yourself.")
-
-        # Rule: Assigned user must be active and not deleted
-        if (assigned_user.get("status") or "").upper() in ["DELETED", "INACTIVE"]:
-            raise HTTPException(status_code=400, detail="Cannot assign tasks to a deleted or inactive member.")
-
-        # Enforce strict role-based task assignment hierarchy:
-        # 1. Admin -> HOD or eligible Faculty/Teacher
-        if sender_role == "ADMIN":
-            if assignee_role == "ADMIN":
-                raise HTTPException(status_code=400, detail="Admin-to-Admin task assignment is not allowed.")
-            target_dept_id = assigned_user.get("department_id") or task.department_id
-            db_task['assigned_role'] = assignee_role
-            db_task['is_admin_assigned'] = (assignee_role == "HOD")
-
-        # 2. HOD -> Faculty/Teacher within authorized department
-        elif sender_role == "HOD":
-            if assignee_role == "HOD":
-                raise HTTPException(status_code=400, detail="HOD-to-HOD task assignment is not allowed.")
-            if assignee_role == "ADMIN":
-                raise HTTPException(status_code=403, detail="HODs cannot assign tasks to Administrators.")
-            if assigned_user.get("department_id") and current_user.department_id and assigned_user.get("department_id") != current_user.department_id:
-                raise HTTPException(status_code=403, detail="HODs cannot assign tasks to users outside their authorized department.")
-            target_dept_id = current_user.department_id
-            db_task['is_admin_assigned'] = False
-
-        # 3. Teacher/Faculty -> Students within authorized department/class
-        elif sender_role in ["FACULTY", "TEACHER"]:
-            if assignee_role in ["ADMIN", "HOD"]:
-                raise HTTPException(status_code=403, detail="Teachers cannot assign tasks to HODs or Administrators.")
-            if assignee_role in ["FACULTY", "TEACHER"]:
-                raise HTTPException(status_code=400, detail="Teacher-to-Teacher task assignment is not allowed.")
-            target_dept_id = current_user.department_id
-            db_task['is_admin_assigned'] = False
-
-        # 4. Student/Member -> No task assignment
-        else:
-            raise HTTPException(status_code=403, detail="Students are not authorized to create or assign tasks.")
+    if candidate_ids:
+        (
+            deduped_ids,
+            resolved_names,
+            primary_id,
+            combined_assigned,
+            target_dept_id,
+            is_admin_assigned,
+            primary_role,
+        ) = _resolve_and_validate_assignees(
+            db,
+            current_user,
+            candidate_ids,
+            fallback_dept_id=task.department_id or current_user.department_id,
+        )
+        db_task['assignee_ids'] = deduped_ids
+        db_task['assignees'] = resolved_names
+        db_task['assigned_id'] = primary_id
+        db_task['assigned'] = combined_assigned
+        db_task['is_admin_assigned'] = is_admin_assigned
+        if primary_role:
+            db_task['assigned_role'] = primary_role
     else:
         # Unassigned or named
         if current_user.role == RoleEnum.ADMIN and task.department_id:
             target_dept_id = task.department_id
+        db_task['assignee_ids'] = []
+        db_task['assignees'] = [task.assigned] if task.assigned else []
         db_task['is_admin_assigned'] = False
 
     db_task['department_id'] = target_dept_id
 
-    # Deduplication check: prevent accidental double-submit within 30 seconds
-    existing_query = list(db.collection('tasks').where(filter=FieldFilter('title', '==', task.title)).where(filter=FieldFilter('assigned_id', '==', task.assigned_id or '')).limit(1).stream())
+    # Deduplication check: prevent accidental double-submit within 15 seconds
+    dedup_assigned_id = db_task.get('assigned_id') or ''
+    existing_query = list(db.collection('tasks').where(filter=FieldFilter('title', '==', task.title)).where(filter=FieldFilter('assigned_id', '==', dedup_assigned_id)).limit(1).stream())
     if existing_query:
         ex_data = existing_query[0].to_dict()
         ex_created = ex_data.get('created_at', '')
@@ -548,7 +607,9 @@ def create_task(
                 message=f"Faculty {current_user.name} submitted task '{db_task['title']}' for HOD sign-off.",
                 target_route="/approvals",
                 priority=db_task.get("priority", "Medium"),
-                icon="?"
+                icon="📋",
+                entity_id=approval_id,
+                entity_type="approval",
             )
         except Exception as e:
             logger.warning(f"Failed to notify HOD of task approval request: {e}")
@@ -579,20 +640,23 @@ def create_task(
     # TASK_CREATED event
     record_task_activity(db, task_id, 'TASK_CREATED', current_user.id, current_user.name, description='Task created')
     
-    if task.assigned_id or task.assigned:
-        record_task_activity(db, task_id, 'TASK_ASSIGNED', current_user.id, current_user.name, description=f'Assigned to {task.assigned}', new_val=task.assigned)
+    if db_task.get('assigned_id') or db_task.get('assigned'):
+        record_task_activity(db, task_id, 'TASK_ASSIGNED', current_user.id, current_user.name, description=f"Assigned to {db_task.get('assigned')}", new_val=db_task.get('assigned'))
     
-    if task.assigned_id:
+    notify_assignee_ids = list(dict.fromkeys([uid for uid in (db_task.get('assignee_ids') or []) if uid] or ([db_task.get('assigned_id')] if db_task.get('assigned_id') else [])))
+    for notify_uid in notify_assignee_ids:
         try:
             trigger_notification(
                 db, 
-                task.assigned_id, 
+                notify_uid, 
                 "ASSIGNMENT", 
                 "New Task Assigned", 
-                f"New task assigned by HOD:\n{task.title}\nDeadline: {task.deadline or 'No Deadline'}", 
+                f"New task assigned by {current_user.name}:\n{task.title}\nDeadline: {task.deadline or 'No Deadline'}", 
                 "/tasks",
                 task.priority,
-                "🔵"
+                "🔵",
+                entity_id=task_id,
+                entity_type="task",
             )
         except Exception as e:
             logger.warning(f"Failed to trigger task assignment notification: {e}")
@@ -788,7 +852,7 @@ def update_task(
                     filtered_update['verification_status'] = 'PENDING'
                     if prog_val == 100:
                         filtered_update['status'] = 'Awaiting Approval'
-                        trigger_notification(db, "department", "APPROVAL", "Approval Request", f"{existing_data.get('assigned')} submitted 100% completion for {existing_data.get('title')} for HOD review.", "/approvals", "High", "🟣")
+                        trigger_notification(db, "department", "APPROVAL", "Approval Request", f"{existing_data.get('assigned')} submitted 100% completion for {existing_data.get('title')} for HOD review.", "/approvals", "High", "🟣", entity_id=f"tsk_verify_{task_id}", entity_type="approval")
                     else:
                         filtered_update['status'] = 'IN_PROGRESS'
         
@@ -803,7 +867,7 @@ def update_task(
                 filtered_update['verification_status'] = 'PENDING'
                 if c_val == 100:
                     filtered_update['status'] = 'Awaiting Approval'
-                    trigger_notification(db, "department", "APPROVAL", "Approval Request", f"{existing_data.get('assigned')} submitted {existing_data.get('title')} for approval.", "/approvals", "High", "🟣")
+                    trigger_notification(db, "department", "APPROVAL", "Approval Request", f"{existing_data.get('assigned')} submitted {existing_data.get('title')} for approval.", "/approvals", "High", "🟣", entity_id=f"tsk_verify_{task_id}", entity_type="approval")
                 else:
                     filtered_update['status'] = 'IN_PROGRESS'
             record_task_activity(db, task_id, 'PROGRESS_REPORTED', current_user.id, current_user.name, prev_val=str(current_verified), new_val=str(claimed_prog), description=f'Reported progress: {claimed_prog} (Awaiting HOD verification)')
@@ -837,6 +901,47 @@ def update_task(
         update_data['blocked_by'] = blocked_by
 
     # Case B: Creator, HOD, or Admin
+    # Handle single/multi-assignee updates with full validation & deduplication
+    newly_added_assignees: List[str] = []
+    if "assignee_ids" in update_data or "assigned_id" in update_data:
+        if "assignee_ids" in update_data:
+            raw_update_ids = list(update_data.get("assignee_ids") or [])
+            if not raw_update_ids and update_data.get("assigned_id"):
+                raw_update_ids = [update_data["assigned_id"]]
+        else:
+            raw_update_ids = [update_data["assigned_id"]] if update_data.get("assigned_id") else []
+
+        if not raw_update_ids:
+            raise HTTPException(status_code=400, detail="At least one assigned member is required.")
+
+        (
+            deduped_ids,
+            resolved_names,
+            primary_id,
+            combined_assigned,
+            target_dept_id,
+            is_admin_assigned,
+            primary_role,
+        ) = _resolve_and_validate_assignees(
+            db,
+            current_user,
+            raw_update_ids,
+            fallback_dept_id=existing_data.get("department_id") or current_user.department_id,
+        )
+        prev_ids = set(existing_data.get("assignee_ids") or ([existing_data["assigned_id"]] if existing_data.get("assigned_id") else []))
+        newly_added_assignees = [uid for uid in deduped_ids if uid not in prev_ids]
+
+        update_data["assignee_ids"] = deduped_ids
+        update_data["assignees"] = resolved_names
+        update_data["assigned_id"] = primary_id
+        update_data["assigned"] = combined_assigned
+        if is_admin:
+            update_data["is_admin_assigned"] = is_admin_assigned
+            if target_dept_id:
+                update_data["department_id"] = target_dept_id
+        if primary_role:
+            update_data["assigned_role"] = primary_role
+
     # Ensure date shifting does NOT automatically increase verified progress or mark complete
     if 'subtasks' in update_data:
         subs = update_data['subtasks']
@@ -847,17 +952,17 @@ def update_task(
             if prog_val == 100:
                 update_data['status'] = "Awaiting Approval" if update_data.get("require_approval", existing_data.get("require_approval", False)) else "Completed"
                 if update_data['status'] == "Awaiting Approval":
-                    trigger_notification(db, "department", "APPROVAL", "Approval Request", f"{existing_data.get('assigned')} submitted {existing_data.get('title')} for approval.", "/approvals", "High", "🟣")
+                    trigger_notification(db, "department", "APPROVAL", "Approval Request", f"{existing_data.get('assigned')} submitted {existing_data.get('title')} for approval.", "/approvals", "High", "🟣", entity_id=f"tsk_verify_{task_id}", entity_type="approval")
             
     # Status changes by HOD
     if "status" in update_data and update_data["status"] != existing_data.get("status"):
         new_status = update_data["status"]
         if new_status == "Completed" and existing_data.get("status") == "Awaiting Approval":
             if existing_data.get("assigned_id"):
-                trigger_notification(db, existing_data.get("assigned_id"), "TASK APPROVED", "Task Approved", f"Your task '{existing_data.get('title')}' was approved by HOD.", "/tasks", "Low", "🟢")
+                trigger_notification(db, existing_data.get("assigned_id"), "TASK APPROVED", "Task Approved", f"Your task '{existing_data.get('title')}' was approved by HOD.", "/tasks", "Low", "🟢", entity_id=task_id, entity_type="task")
         elif new_status != "Completed" and existing_data.get("status") == "Awaiting Approval":
             if existing_data.get("assigned_id"):
-                trigger_notification(db, existing_data.get("assigned_id"), "REVISION REQUIRED", "Revision Required", f"HOD requested changes to '{existing_data.get('title')}'.", "/tasks", "High", "🔴")
+                trigger_notification(db, existing_data.get("assigned_id"), "REVISION REQUIRED", "Revision Required", f"HOD requested changes to '{existing_data.get('title')}'.", "/tasks", "High", "🔴", entity_id=task_id, entity_type="task")
 
     if update_data.get('status') and update_data.get('status') != existing_data.get('status'):
         st = update_data['status']
@@ -873,6 +978,23 @@ def update_task(
 
     if update_data.get('assigned') and update_data.get('assigned') != existing_data.get('assigned'):
         record_task_activity(db, task_id, 'TASK_ASSIGNED', current_user.id, current_user.name, prev_val=existing_data.get('assigned'), new_val=update_data.get('assigned'))
+
+    for notify_uid in newly_added_assignees:
+        try:
+            trigger_notification(
+                db,
+                notify_uid,
+                "ASSIGNMENT",
+                "Task Assigned",
+                f"You have been assigned to task '{update_data.get('title', existing_data.get('title'))}'.",
+                "/tasks",
+                update_data.get("priority", existing_data.get("priority", "Medium")),
+                "🔵",
+                entity_id=task_id,
+                entity_type="task",
+            )
+        except Exception as e:
+            logger.warning(f"Failed to notify newly assigned member {notify_uid}: {e}")
 
     if date_changed:
         record_task_activity(
@@ -1138,7 +1260,9 @@ def review_task(
             message=notif_msg,
             target_route="/tasks",
             priority=notif_priority,
-            icon=notif_icon
+            icon=notif_icon,
+            entity_id=task_id,
+            entity_type="task",
         )
 
     updated_data = doc_ref.get().to_dict()
@@ -1171,7 +1295,9 @@ def review_task(
                         message=f"Prerequisite '{task_title}' completed. Task '{ddata.get('title')}' is now unblocked and ready to start.",
                         target_route="/tasks",
                         priority=ddata.get("priority", "Medium"),
-                        icon="🚀"
+                        icon="🚀",
+                        entity_id=ddata.get("id", ddoc.id),
+                        entity_type="task",
                     )
 
     return normalize_task_verification(calculate_task_risk(updated_data, 1))
@@ -1290,7 +1416,7 @@ def add_work_log(task_id: str, work_log: WorkLogCreate, db: Client = Depends(get
         
     if c_val == 100:
         update_fields['status'] = 'Awaiting Approval'
-        trigger_notification(db, "department", "APPROVAL", "Approval Request", f"{task_data.get('assigned')} submitted 100% completion on {task_data.get('title')} for HOD review.", "/approvals", "High", "🟣")
+        trigger_notification(db, "department", "APPROVAL", "Approval Request", f"{task_data.get('assigned')} submitted 100% completion on {task_data.get('title')} for HOD review.", "/approvals", "High", "🟣", entity_id=f"tsk_verify_{task_id}", entity_type="approval")
     elif task_data.get('status') == 'Pending' and c_val > 0:
         update_fields['status'] = 'IN_PROGRESS'
         

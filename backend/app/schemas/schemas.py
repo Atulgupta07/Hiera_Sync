@@ -852,6 +852,8 @@ class NotificationCreate(BaseModel):
     type: str = "Task"
     priority: Optional[str] = "Medium"
     target_route: Optional[str] = None
+    entity_id: Optional[str] = None
+    entity_type: Optional[str] = None
     icon: Optional[str] = "📋"
     status: Optional[str] = "New"
     time: Optional[str] = "Just now"
