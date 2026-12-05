@@ -464,17 +464,34 @@ def update_employee(
     db: Client = Depends(get_db),
     current_user: User = Depends(check_role([RoleEnum.ADMIN, RoleEnum.HOD])),
 ):
+    from app.services.employee_lifecycle import sync_employee_name_across_records
+
     doc_ref = db.collection("users").document(employee_id)
     doc = doc_ref.get()
     if not doc.exists:
         raise HTTPException(status_code=404, detail="Employee not found")
 
     existing_data = doc.to_dict()
+    existing_role = normalize_role(existing_data.get("role"))
+    existing_dept = existing_data.get("department_id")
+    actor_role = (current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)).upper()
+
     update_data = {k: v for k, v in employee_update.dict(exclude_unset=True).items() if v is not None}
     if "role" in update_data:
         update_data["role"] = normalize_role(update_data["role"])
 
-    # Allow Admin to reset or update employee/HOD password
+    # Enforce strict HOD governance: departmental non-admin/non-HOD scope only
+    if actor_role == "HOD":
+        if existing_role in ("ADMIN", "HOD") and employee_id != current_user.id:
+            raise HTTPException(status_code=403, detail="HODs cannot edit Admin or another HOD account.")
+        if existing_dept and current_user.department_id and existing_dept != current_user.department_id:
+            raise HTTPException(status_code=403, detail="HODs can only edit members within their own department.")
+        if "role" in update_data and update_data["role"] in ("ADMIN", "HOD") and update_data["role"] != existing_role:
+            raise HTTPException(status_code=403, detail="HODs cannot promote members to HOD or Admin.")
+        if "department_id" in update_data and update_data["department_id"] != existing_dept:
+            raise HTTPException(status_code=403, detail="HODs cannot transfer members to another department.")
+
+    # Allow Admin/HOD to reset or update employee password (within role bounds above)
     if "password" in update_data and update_data["password"]:
         new_pwd = update_data.pop("password")
         try:
@@ -486,11 +503,20 @@ def update_employee(
         except Exception as e:
             logger.warning(f"Could not update password in Firebase Auth for user {employee_id}: {e}")
 
-    # If role changed to HOD or department_id changed, synchronize departments collection and is_hod flag
-    new_role = update_data.get("role", normalize_role(existing_data.get("role")))
-    new_dept_id = update_data.get("department_id", existing_data.get("department_id"))
+    # Synchronize departments.hod_id if role or department changed
+    new_role = update_data.get("role", existing_role)
+    new_dept_id = update_data.get("department_id", existing_dept)
     if "role" in update_data:
         update_data["is_hod"] = (new_role == "HOD")
+
+    if existing_role == "HOD" and existing_dept and (new_role != "HOD" or new_dept_id != existing_dept):
+        try:
+            old_dept_doc = db.collection("departments").document(existing_dept).get()
+            if old_dept_doc.exists and old_dept_doc.to_dict().get("hod_id") == employee_id:
+                db.collection("departments").document(existing_dept).update({"hod_id": None})
+        except Exception as e:
+            logger.warning(f"Failed clearing old hod_id on department {existing_dept}: {e}")
+
     if new_role == "HOD" and new_dept_id:
         try:
             db.collection("departments").document(new_dept_id).update({"hod_id": employee_id})
@@ -501,6 +527,16 @@ def update_employee(
     user_cache.delete(employee_id)
     if existing_data.get("email"):
         user_cache.delete(normalize_email(existing_data.get("email")))
+
+    # Propagate updated display name across open tasks, goals, and milestones
+    if "name" in update_data and update_data["name"] != existing_data.get("name"):
+        sync_employee_name_across_records(
+            db,
+            employee_id,
+            existing_data.get("name") or "",
+            update_data["name"],
+        )
+
     updated_doc = doc_ref.get().to_dict()
     if updated_doc.get("role"):
         updated_doc["role"] = normalize_role(updated_doc.get("role"))
@@ -511,17 +547,19 @@ def update_employee(
 def delete_employee(
     employee_id: str,
     db: Client = Depends(get_db),
-    current_user: User = Depends(check_role([RoleEnum.ADMIN])),
+    current_user: User = Depends(check_role([RoleEnum.ADMIN, RoleEnum.HOD])),
 ):
     """
-    Admin member deletion:
+    Admin / HOD member deletion:
     Soft-deletes the member by setting status to 'DELETED' so historical records
-    (tasks, audits, comments, events) retain full historical integrity and ID references,
-    while removing them completely from active lists and task assignment dropdowns.
-    Also unbinds department hod_id if this member was the department HOD.
+    (completed tasks, audits, comments, events) retain historical integrity,
+    while reassigning/unassigning active open tasks, active goals/milestones,
+    and removing them from active directories and dropdowns.
     """
+    from app.services.employee_lifecycle import cascade_employee_deletion
+
     if employee_id == current_user.id:
-        raise HTTPException(status_code=400, detail="Administrators cannot delete their own account.")
+        raise HTTPException(status_code=400, detail="Users cannot delete their own account.")
 
     doc_ref = db.collection("users").document(employee_id)
     doc = doc_ref.get()
@@ -529,6 +567,15 @@ def delete_employee(
         raise HTTPException(status_code=404, detail="Employee not found")
 
     user_data = doc.to_dict()
+    target_role = normalize_role(user_data.get("role"))
+    actor_role = (current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)).upper()
+
+    if actor_role == "HOD":
+        if target_role in ("ADMIN", "HOD"):
+            raise HTTPException(status_code=403, detail="HODs cannot delete Admin or HOD accounts.")
+        if user_data.get("department_id") and current_user.department_id and user_data.get("department_id") != current_user.department_id:
+            raise HTTPException(status_code=403, detail="HODs can only remove members within their own department.")
+
     now_iso = datetime.utcnow().isoformat()
 
     # Soft delete in Firestore
@@ -557,6 +604,9 @@ def delete_employee(
     except Exception as e:
         logger.warning(f"Could not disable Firebase Auth user {employee_id}: {e}")
 
+    # Cascade cleanup across active tasks, goals, and milestones while preserving completed history
+    cascade_summary = cascade_employee_deletion(db, employee_id, user_data, current_user)
+
     # Log in activity logs
     try:
         db.collection("activity_logs").document().set({
@@ -564,10 +614,13 @@ def delete_employee(
             "user_name": current_user.name,
             "action": f"Member Deleted: {user_data.get('name')}",
             "category": "user_management",
-            "details": f"Admin deleted member {user_data.get('email')} ({user_data.get('role')})",
+            "details": f"{actor_role} deleted member {user_data.get('email')} ({target_role})",
             "timestamp": now_iso,
         })
     except Exception:
         pass
 
-    return {"message": f"Member {user_data.get('name')} successfully deleted."}
+    return {
+        "message": f"Member {user_data.get('name')} successfully deleted.",
+        **cascade_summary,
+    }

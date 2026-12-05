@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { useSearchParams } from "react-router-dom";
 import { employeesApi } from "../api";
 import { joinApi, JoinRequestResponse } from "../api/join";
 import { departmentsApi, DepartmentResponse } from "../api/departments";
@@ -8,6 +9,7 @@ import { CheckCircle, XCircle, RefreshCw, Copy, Users, UserPlus, KeyRound, Shiel
 
 export default function Employees() {
   const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [search, setSearch] = useState("");
   const [selectedFaculty, setSelectedFaculty] = useState<EmployeeResponse | null>(null);
 
@@ -22,8 +24,20 @@ export default function Employees() {
   const [rejectedRequests, setRejectedRequests] = useState<JoinRequestResponse[]>([]);
 
   // Admin and HOD management modals
-  const isSuperAdmin = user?.role === "ADMIN";
-  const isHodOrAdmin = user?.role === "ADMIN" || user?.role === "HOD";
+  const isSuperAdmin = (user?.role || "").toUpperCase() === "ADMIN";
+  const isHodUser = (user?.role || "").toUpperCase() === "HOD";
+  const isHodOrAdmin = isSuperAdmin || isHodUser;
+
+  const canManageMember = (emp: EmployeeResponse): boolean => {
+    if (isSuperAdmin) return true;
+    if (!isHodUser) return false;
+    const targetRole = (emp.role || "").toUpperCase();
+    if (targetRole === "ADMIN" || targetRole === "HOD") return false;
+    if (emp.department_id && user?.department_id && emp.department_id !== user.department_id) {
+      return false;
+    }
+    return true;
+  };
 
   const [showAddModal, setShowAddModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
@@ -36,7 +50,7 @@ export default function Employees() {
       return;
     }
     const confirmed = window.confirm(
-      `Are you sure you want to delete member "${emp.name}" (${emp.email})?\n\nThis will remove them from active member lists and task assignment dropdowns while fully preserving their historical tasks and activity records.`
+      `Are you sure you want to delete member "${emp.name}" (${emp.email})?\n\nThis will remove them from active directories and unassign/reassign their open tasks while preserving completed task history.`
     );
     if (!confirmed) return;
 
@@ -103,6 +117,21 @@ export default function Employees() {
   useEffect(() => {
     fetchData();
   }, []);
+
+  useEffect(() => {
+    if (loading || facultyList.length === 0) return;
+    const employeeId = searchParams.get("employeeId");
+    const q = searchParams.get("q");
+    if (!employeeId && !q) return;
+
+    if (employeeId) {
+      const match = facultyList.find((e) => e.id === employeeId);
+      if (match) setSelectedFaculty(match);
+    } else if (q) {
+      setSearch(q);
+    }
+    setSearchParams({}, { replace: true });
+  }, [loading, facultyList, searchParams, setSearchParams]);
 
   const handleRegenerateCode = async () => {
     try {
@@ -343,23 +372,27 @@ export default function Employees() {
           <div className="col-span-3 text-center text-lg text-gray-500 py-10">No employees found.</div>
         )}
 
-        {!loading && !error && filteredFaculty.map((faculty, index) => (
+        {!loading && !error && filteredFaculty.map((faculty) => (
           <div
-            key={index}
-            className="bg-white rounded-3xl shadow-md p-6 hover:shadow-xl hover:-translate-y-1 transition border border-gray-100 flex flex-col justify-between"
+            key={faculty.id}
+            className="bg-white rounded-3xl shadow-md p-6 hover:shadow-xl hover:-translate-y-1 transition border border-gray-100 flex flex-col justify-between overflow-hidden"
           >
-            <div>
-              <div className="flex items-center justify-between gap-4">
-                <div className="flex items-center gap-3">
-                  <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-500 text-white flex items-center justify-center text-2xl font-bold uppercase shadow-md shadow-blue-500/20">
+            <div className="min-w-0">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <div className="w-12 h-12 shrink-0 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-500 text-white flex items-center justify-center text-xl font-bold uppercase shadow-md shadow-blue-500/20">
                     {faculty.name.charAt(0)}
                   </div>
-                  <div>
-                    <h2 className="font-bold text-gray-800 text-base">{faculty.name}</h2>
-                    <p className="text-xs text-gray-500">{faculty.email}</p>
+                  <div className="min-w-0 flex-1">
+                    <h2 className="font-bold text-gray-800 text-base truncate" title={faculty.name}>
+                      {faculty.name}
+                    </h2>
+                    <p className="text-xs text-gray-500 truncate" title={faculty.email}>
+                      {faculty.email}
+                    </p>
                   </div>
                 </div>
-                <span className={`text-xs px-2.5 py-1 rounded-full font-bold uppercase ${
+                <span className={`shrink-0 text-[11px] px-2.5 py-1 rounded-full font-bold uppercase tracking-wide ${
                   faculty.role === "ADMIN" ? "bg-purple-100 text-purple-700" :
                   faculty.role === "HOD" ? "bg-amber-100 text-amber-700" :
                   faculty.role === "STUDENT" || faculty.role === "STUDENT_REP" ? "bg-emerald-100 text-emerald-700" :
@@ -369,26 +402,30 @@ export default function Employees() {
                 </span>
               </div>
 
-              <div className="mt-4 pt-4 border-t border-gray-100 space-y-2 text-xs text-gray-600">
-                <p><b>Designation:</b> {faculty.designation || "Not Available"}</p>
-                <p><b>Expertise:</b> {faculty.area_of_interest || "Not Available"}</p>
+              <div className="mt-4 pt-4 border-t border-gray-100 space-y-1.5 text-xs text-gray-600">
+                <p className="truncate" title={faculty.designation || "Not Available"}>
+                  <b>Designation:</b> {faculty.designation || "Not Available"}
+                </p>
+                <p className="truncate" title={faculty.area_of_interest || "Not Available"}>
+                  <b>Expertise:</b> {faculty.area_of_interest || "Not Available"}
+                </p>
               </div>
             </div>
 
-            <div className="mt-5 pt-3 border-t border-gray-100 flex gap-2">
+            <div className="mt-5 pt-3 border-t border-gray-100 flex flex-wrap gap-2">
               <button
                 onClick={() => setSelectedFaculty(faculty)}
-                className="flex-1 bg-gray-100 hover:bg-gray-200 text-gray-700 py-2.5 rounded-xl font-semibold text-xs transition"
+                className="flex-1 min-w-[96px] bg-gray-100 hover:bg-gray-200 text-gray-700 py-2.5 px-3 rounded-xl font-semibold text-xs transition"
               >
                 View Profile
               </button>
 
-              {isSuperAdmin && (
+              {canManageMember(faculty) && (
                 <>
                   <button
                     onClick={() => openEditModal(faculty)}
-                    className="px-3 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 py-2.5 rounded-xl font-semibold text-xs transition flex items-center gap-1"
-                    title="Edit Role, Department, or Password"
+                    className="shrink-0 px-3 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 py-2.5 rounded-xl font-semibold text-xs transition flex items-center gap-1"
+                    title="Edit Name, Role, Department, or Password"
                   >
                     <Edit3 size={14} />
                     <span>Manage</span>
@@ -398,8 +435,8 @@ export default function Employees() {
                     <button
                       onClick={() => handleDeleteEmployee(faculty)}
                       disabled={deletingId === faculty.id}
-                      className="px-3 bg-red-50 hover:bg-red-100 text-red-600 py-2.5 rounded-xl font-semibold text-xs transition flex items-center gap-1 disabled:opacity-50"
-                      title="Delete Member (Soft delete preserving historical records)"
+                      className="shrink-0 px-3 bg-red-50 hover:bg-red-100 text-red-600 py-2.5 rounded-xl font-semibold text-xs transition flex items-center gap-1 disabled:opacity-50"
+                      title="Delete Member (Reassigns/unassigns open tasks and preserves completed history)"
                     >
                       <Trash2 size={14} />
                       <span>{deletingId === faculty.id ? "..." : "Delete"}</span>
@@ -499,7 +536,7 @@ export default function Employees() {
                     onChange={(e) => setAddForm({ ...addForm, role: e.target.value })}
                     className="w-full p-3 border rounded-xl text-sm focus:ring-2 focus:ring-indigo-400 outline-none bg-white font-semibold text-indigo-700"
                   >
-                    <option value="HOD">HOD (Department Head)</option>
+                    {isSuperAdmin && <option value="HOD">HOD (Department Head)</option>}
                     <option value="FACULTY">Faculty Member</option>
                     <option value="STUDENT">Student</option>
                     <option value="STUDENT_REP">Student Representative</option>
@@ -510,9 +547,10 @@ export default function Employees() {
                 <div>
                   <label className="block text-xs font-bold text-gray-700 uppercase mb-1">Department</label>
                   <select
+                    disabled={!isSuperAdmin}
                     value={addForm.department_id}
                     onChange={(e) => setAddForm({ ...addForm, department_id: e.target.value })}
-                    className="w-full p-3 border rounded-xl text-sm focus:ring-2 focus:ring-indigo-400 outline-none bg-white"
+                    className="w-full p-3 border rounded-xl text-sm focus:ring-2 focus:ring-indigo-400 outline-none bg-white disabled:bg-gray-100 disabled:text-gray-500"
                   >
                     <option value="">{department ? `${department.name} (Current)` : "Select Department"}</option>
                     {departmentsList.map(d => (
@@ -606,20 +644,21 @@ export default function Employees() {
                     onChange={(e) => setEditForm({ ...editForm, role: e.target.value })}
                     className="w-full p-3 border rounded-xl text-sm focus:ring-2 focus:ring-indigo-400 outline-none bg-white font-semibold text-indigo-700"
                   >
-                    <option value="HOD">HOD (Department Head)</option>
+                    {isSuperAdmin && <option value="HOD">HOD (Department Head)</option>}
                     <option value="FACULTY">Faculty Member</option>
                     <option value="STUDENT">Student</option>
                     <option value="STUDENT_REP">Student Representative</option>
-                    <option value="ADMIN">Administrator</option>
+                    {isSuperAdmin && <option value="ADMIN">Administrator</option>}
                   </select>
                 </div>
 
                 <div>
                   <label className="block text-xs font-bold text-gray-700 uppercase mb-1">Assign Department</label>
                   <select
+                    disabled={!isSuperAdmin}
                     value={editForm.department_id}
                     onChange={(e) => setEditForm({ ...editForm, department_id: e.target.value })}
-                    className="w-full p-3 border rounded-xl text-sm focus:ring-2 focus:ring-indigo-400 outline-none bg-white"
+                    className="w-full p-3 border rounded-xl text-sm focus:ring-2 focus:ring-indigo-400 outline-none bg-white disabled:bg-gray-100 disabled:text-gray-500"
                   >
                     <option value="">No Department Assigned</option>
                     {departmentsList.map(d => (

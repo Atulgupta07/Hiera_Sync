@@ -27,6 +27,8 @@ def get_faculty_performance(
     faculty_map = {}
     for ud in user_docs:
         udata = ud.to_dict()
+        if (udata.get("status") or "").upper() in ("DELETED", "INACTIVE"):
+            continue
         faculty_map[udata['id']] = udata['name']
         
     # No mock fallback for users.

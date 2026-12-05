@@ -34,7 +34,10 @@ def get_dashboard_stats(
     users_ref = db.collection('users')
     if current_user.role != RoleEnum.ADMIN and current_user.department_id:
         users_ref = users_ref.where('department_id', '==', current_user.department_id)
-    employees_count = len(list(users_ref.stream()))
+    employees_count = sum(
+        1 for u in users_ref.stream()
+        if (u.to_dict().get("status") or "").upper() not in ("DELETED", "INACTIVE")
+    )
     
     tasks_ref = db.collection('tasks')
     if current_user.role != RoleEnum.ADMIN and current_user.department_id:
@@ -230,9 +233,11 @@ def create_report(
         "APPROVAL",
         "Task Report Submitted",
         f"{current_user.name} submitted progress report '{report_in.title}' with {claimed_progress} claimed progress for '{task_data.get('title')}'.",
-        "/tasks",
+        "/approvals",
         "High",
-        "📋"
+        "📋",
+        entity_id=f"rep_pending_{report_id}",
+        entity_type="approval",
     )
     
     # Record in Task Journey Activity
@@ -438,7 +443,9 @@ def update_report(
                     f"Your work report for '{task_dict.get('title')}' was {raw_status.lower().replace('_', ' ')} with official verified progress: {accepted_p}.",
                     "/tasks",
                     "Low",
-                    "🟢"
+                    "🟢",
+                    entity_id=task_id,
+                    entity_type="task",
                 )
 
         elif raw_status in ["REJECTED", "REVISION_REQUIRED"]:
@@ -464,7 +471,9 @@ def update_report(
                     f"Reviewer comments on '{task_dict.get('title')}': {review_notes}",
                     "/tasks",
                     "High",
-                    "🔴"
+                    "🔴",
+                    entity_id=task_id,
+                    entity_type="task",
                 )
 
         task_ref.update(task_updates)
